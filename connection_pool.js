@@ -25,13 +25,12 @@ SOFTWARE.
 var util = require("util");
 
 var pool = {};
+var RECONECTAR_MS = 1000; // espera entre tentativas de reconexão automática
 
 module.exports = {
   get: function(port, host, opts) {
     var mcprotocol = require("./mcprotocol/mcprotocol.js");
     var id = `mcprotocol: {host:'${host || ""}', port: ${port || "''"}}`;
-    //var id = `mcprotocol: {host:'${(host || "")}', port: ${(port || "''")}, frame:'${frame}', plcType:'${plcType}}`;
-    var node = this;
 
     if (!pool[id]) {
       pool[id] = (function() {
@@ -42,19 +41,69 @@ module.exports = {
         options.ascii = options.ascii || false;
         options.frame = options.frame || "3E";
         options.plcType = options.plcType || "Q";
-        options.autoConnect =
-          options.autoConnect == "undefined" ? true : options.autoConnect;
+        // Antes: `options.autoConnect == "undefined"` comparava com o texto "undefined", então a reconexão
+        // automática ficava desligada e uma queda de rede ou de CLP nunca se recuperava sozinha.
+        options.autoConnect = options.autoConnect === undefined ? true : options.autoConnect == true;
         options.preventAutoReconnect = false;
         options.logLevel = options.logLevel || "WARN";
         util.log(`[mcprotocol] adding new connection to pool ~ ${id}`);
 
-        var mcp = new mcprotocol();
-
-        mcp.setDebugLevel(options.logLevel);
-        mcp.initiateConnection(options);
+        var mcp = null;           // conexão atual; trocada só em reinitialize()
         var connecting = false;
+        var connectingSince = 0;
+        var reconnectTimer = null; // no máximo uma reconexão agendada por vez
+        var listeners = [];        // ouvintes dos nós, religados na conexão nova depois de reinitialize()
+
+        function agendarReconexao(origem) {
+          if (!options.autoConnect || options.preventAutoReconnect || reconnectTimer) return;
+          reconnectTimer = setTimeout(function() {
+            reconnectTimer = null;
+            if (options.autoConnect && !options.preventAutoReconnect && mcp) {
+              util.log(`[mcprotocol] autoConnect call from ${origem} handler ~ ${id}`);
+              obj.connect();
+            }
+          }, RECONECTAR_MS);
+        }
+
+        // liga o ouvinte de um nó à conexão m; ele só dispara enquanto m for a conexão atual
+        function ligar(l, m) {
+          l.m = m;
+          l.w = function() {
+            if (m === mcp) l.fn.apply(this, arguments);
+          };
+          m.on(l.ev, l.w);
+        }
+
+        function novaConexao() {
+          var m = new mcprotocol();
+          m.setDebugLevel(options.logLevel);
+          // Eventos de uma conexão já descartada (redeploy, reinitialize) são ignorados: sem isso a conexão
+          // antiga podia reconectar sozinha e ocupar a única vaga MC do CLP.
+          m.on("error", function(e) {
+            if (m !== mcp) return;
+            util.log(`[mcprotocol] error ~ ${id}: ${e}`);
+            connecting = false;
+            agendarReconexao("error");
+          });
+          m.on("open", function() {
+            if (m !== mcp) return;
+            util.log(`[mcprotocol] connected ~ ${id}`);
+            connecting = false;
+          });
+          m.on("close", function() {
+            if (m !== mcp) return;
+            util.log(`[mcprotocol] connection closed ~ ${id}`);
+            connecting = false;
+            agendarReconexao("close");
+          });
+          listeners.forEach(function(l) {
+            ligar(l, m);
+          });
+          return m;
+        }
+
         var obj = {
-          getMCP: function mcp() {
+          getMCP: function() {
             return mcp;
           },
           getAutoConnect: function() {
@@ -65,32 +114,43 @@ module.exports = {
           },
           _instances: 0,
           write: function(addr, data, callback) {
-            if (!mcp.isConnected()) {
-              //this.connect();
+            if (!mcp || !mcp.isConnected()) {
               throw new Error("Not connected!");
             }
-            var reply = mcp.writeItems(addr, data, callback);
-            return reply;
+            return mcp.writeItems(addr, data, callback);
           },
           read: function(addr, callback) {
-            if (!mcp.isConnected()) {
-              //this.connect();
+            if (!mcp || !mcp.isConnected()) {
               throw new Error("Not connected!");
             }
-            var reply = mcp.readItems(addr, callback);
-            return reply;
+            return mcp.readItems(addr, callback);
           },
           closeConnection: function() {
-            mcp.connectionReset();
             options.preventAutoReconnect = true;
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+            if (mcp) mcp.connectionReset();
           },
           on: function(a, b) {
-            mcp.on(a, b);
+            var l = { ev: a, fn: b };
+            listeners.push(l);
+            if (mcp) ligar(l, mcp);
+          },
+          // remove o ouvinte de um nó que está fechando (deploy parcial), para não acumular no pool
+          off: function(a, b) {
+            listeners = listeners.filter(function(l) {
+              if (l.ev !== a || l.fn !== b) return true;
+              if (l.m) l.m.removeListener(l.ev, l.w);
+              return false;
+            });
           },
           connect: function() {
             options.preventAutoReconnect = false;
+            // uma tentativa que não respondeu em 15 s não bloqueia as próximas
+            if (connecting && Date.now() - connectingSince > 15000) connecting = false;
             if (mcp && !mcp.isConnected() && !connecting) {
               connecting = true;
+              connectingSince = Date.now();
               mcp.initiateConnection(options);
             }
           },
@@ -98,62 +158,37 @@ module.exports = {
             this._instances -= 1;
             if (this._instances <= 0) {
               util.log(`[mcprotocol] closing connection ~ ${id}`);
-              mcp.dropConnection();
+              // desliga a reconexão ANTES de fechar, e solta a referência para os eventos dela serem ignorados
+              options.preventAutoReconnect = true;
+              clearTimeout(reconnectTimer);
+              reconnectTimer = null;
+              var antiga = mcp;
               mcp = null;
+              connecting = false;
+              if (antiga) antiga.dropConnection();
               util.log(`[mcprotocol] deleting connection from pool ~ ${id}`);
-              delete pool[id];
+              if (pool[id] === obj) delete pool[id];
             }
           },
           reinitialize: function() {
-            //in case of physical connection loss, it does not get the connection back
-            //when connecting again. the mcp object needs to be renewed. 
-            this.disconnect();
-            if (!mcp) {
-              mcp = new mcprotocol();
-              connecting = false;
-            }
-            this.connect();
-            this._instances += 1;
-          },
+            // Troca a conexão por uma nova (caso de perda física do link), mantendo esta entrada do pool,
+            // o número de nós que a usam e os ouvintes deles. Antes, a conexão nova ficava sem tratadores
+            // de evento e fora do pool, e os próximos nós abriam uma segunda conexão, recusada pelo CLP.
+            util.log(`[mcprotocol] reinitialize ~ ${id}`);
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+            var antiga = mcp;
+            mcp = novaConexao();
+            connecting = false;
+            if (antiga) antiga.dropConnection();
+            obj.connect();
+          }
         };
 
-        mcp.on("error", function(e) {
-          if (mcp) {
-            util.log(`[mcprotocol] error ~ ${id}: ${e}`);
-            connecting = false;
-            if (options.autoConnect) {
-              setTimeout(function() {
-                if (options.autoConnect && !options.preventAutoReconnect) {
-                  util.log(
-                    `[mcprotocol] autoConnect call from  error handler ~ ${id}`
-                  );
-                  obj.connect();
-                }
-              }, 1000); //parametrise
-            }
-          }
-        });
-        mcp.on("open", function() {
-          if (mcp) {
-            util.log(`[mcprotocol] connected ~ ${id}`);
-            connecting = false;
-          }
-        });
-        mcp.on("close", function(err) {
-          util.log(`[mcprotocol] connection closed ~ ${id}`);
-          connecting = false;
-          if (options.autoConnect) {
-            setTimeout(function() {
-              if (options.autoConnect && !options.preventAutoReconnect) {
-                util.log(
-                  `[mcprotocol] autoConnect call from close handler ~ ${id}`
-                );
-                obj.connect();
-              }
-            }, 1000); //parametrise
-          }
-        });
-
+        mcp = novaConexao();
+        connecting = true;
+        connectingSince = Date.now();
+        mcp.initiateConnection(options);
         return obj;
       })();
     }

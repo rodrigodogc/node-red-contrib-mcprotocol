@@ -242,6 +242,7 @@ MCProtocol.prototype.initiateConnection = function (cParam, callback) {
 		self.connectNow(self.connectionParams, false);
 
 	self.startQueueTimer = function (ms) {
+		clearTimeout(self.queueTimer);
 		self.queueTimer = setTimeout(() => {
 			self._processQueue()
 		}, ms);
@@ -329,11 +330,13 @@ MCProtocol.prototype.dropConnection = function () {
 		try {
 			if (typeof (self.netClient) !== 'undefined') {
 				self.netClient.end();
+				self.netClient.destroy();	// libera o socket já (FX5U aceita uma só conexão MC por porta)
 			}
 		} catch (error) {
 			outputLog(`dropConnection() caused an error error: ${error}`, "ERROR", self.connectionID);
 		}
 	}
+	clearTimeout(self.queueTimer);
 	self.connectionCleanup(); 
 	self.connected = false;
 }
@@ -1884,6 +1887,9 @@ MCProtocol.prototype.connectionCleanup = function () {
 	clearTimeout(self.PDUTimeout);
 	self.clearReadPacketTimeouts();  // Note this clears timeouts.  
 	self.clearWritePacketTimeouts();  // Note this clears timeouts.   
+	// Os pacotes em andamento morreram junto com a conexão. Sem zerar o contador, uma queda com leitura
+	// pendente deixava parallelJobsNow preso no máximo: a conexão voltava e nenhuma leitura saía mais.
+	self.parallelJobsNow = 0;
 }
 
 function outputLog(txt, debugLevel, id) {
@@ -3134,6 +3140,18 @@ function PLCItem(owner) { // Object
 				default:
 					throw new Error(`Device notation '${theItem.deviceCodeSpec.notation}' is not supported.`);
 			} 
+
+			// octalInputOutput: X e Y numerados em octal, como no GX Works3 dos FX5U (iQ-F). "X17" = bit 15, "X20" = bit 16.
+			// No quadro binário o CLP espera o índice real do bit, então só a leitura do texto muda.
+			// Sem esta opção, X/Y continuam em hexadecimal (padrão da série Q/L/R).
+			if (octalInputOutput && (theItem.deviceCode === 'X' || theItem.deviceCode === 'Y')) {
+				if (!/^[0-7]+$/.test(spec.deviceNo)) {
+					throw new Error(`Device Number '${spec.deviceNo}' is not octal (X/Y only accept digits 0-7 when 'Octal Input/Output' is on).`);
+				}
+				radix = 8;
+				devNo = spec.deviceNo;
+				theItem.deviceCodeSpec = Object.assign({}, theItem.deviceCodeSpec, { notation: 'Octal' });
+			}
 
 
 			if(!isNumeric(devNo)){

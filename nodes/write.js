@@ -59,14 +59,20 @@ module.exports = function(RED) {
       );
       if(options.timeout && isNumeric(options.timeout)) node.busyTimeMax = parseInt(options.timeout);
 
-      this.connection.on("error", function(error) {
-        console.error(error);
+      // ouvintes guardados para serem removidos quando o nó fechar (deploy)
+      node.mcListeners = [];
+      var ouvir = function(ev, fn) {
+        node.connection.on(ev, fn);
+        node.mcListeners.push([ev, fn]);
+      };
+      ouvir("error", function(error) {
+        // o pool já registra o erro no log (uma vez por conexão, não uma vez por nó)
         node.status({ fill: "red", shape: "ring", text: "error" });
       });
-      this.connection.on("open", function(error) {
+      ouvir("open", function(error) {
         node.status({ fill: "green", shape: "dot", text: "connected" });
       });
-      this.connection.on("close", function(error) {
+      ouvir("close", function(error) {
         node.status({ fill: "red", shape: "dot", text: "not connected" });
       });
       function handleError(err, msg, node, config, dont_send_msg){
@@ -270,15 +276,22 @@ module.exports = function(RED) {
         }
       });
       node.status({ fill: "green", shape: "ring", text: "ready" });
+      // Fechamento pelo evento "close" do Node-RED. Antes o pacote sobrescrevia node.close(), o que pulava o
+      // fechamento interno do Node-RED e deixava o temporizador de timeout e os ouvintes da conexão para trás.
+      node.on("close", function(removed, done) {
+        clearTimeout(node.busyMonitor);
+        node.busy = false;
+        node.mcListeners.forEach(function(l) {
+          node.connection.off(l[0], l[1]);
+        });
+        node.mcListeners = [];
+        node.connection.disconnect();
+        done();
+      });
     } else {
       node.error("configuration not setup");
       node.status({ fill: "red", shape: "ring", text: "error" });
     }
   }
   RED.nodes.registerType("MC Write", mcWrite);
-  mcWrite.prototype.close = function() {
-    if (this.connection) {
-      this.connection.disconnect();
-    }
-  };
 };

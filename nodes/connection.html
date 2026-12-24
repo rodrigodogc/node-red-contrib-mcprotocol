@@ -151,5 +151,11 @@ SOFTWARE.
     <li>ASCII mode is currently not supported for frames 3E and 4E</li>
     <li>For A series PLC, only 1E frames are supported</li>
   </ul>
+  <h3>Octal Input/Output</h3>
+  <p>Turn on for FX5U / iQ-F PLCs: X and Y addresses are read in octal, as in GX Works3 (<code>X17</code> = bit 15,
+     <code>X20</code> = bit 16). Digits 8 and 9 are rejected. Leave off for Q/L/R series, where X and Y are hexadecimal.</p>
+  <h3>Connection</h3>
+  <p>The connection reconnects automatically every second after a drop. FX5U PLCs accept a single MC connection per port:
+     use one connection node per PLC and port, shared by all MC Read / MC Write nodes of that PLC.</p>
 
 </script>
