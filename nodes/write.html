@@ -132,6 +132,11 @@ SOFTWARE.
     <dt class="required">Data<span class="property-type">Array&lt;number&gt; | number | string | payload </span></dt>
     <dd>Data to be written to PLC starting at specified address.</dd>
     <p><i>INFO: To open / close the MC Protocol connection, send boolean <code>true</code> in <code>msg.connect</code> , <code>msg.disconnect</code> or <code>msg.reinitialize</code>.  Alternatively, send string <code>connect</code>, <code>disconnect</code> or <code>reinitialize</code> in <code>msg.topic</code> to the any mc read / mc write node.</i></p>
+    <p><i>REDIRECT (1.4.0): to point the connection to another host/port without a deploy (e.g. a PLC simulator), send
+    <code>msg.redirect = {host: "127.0.0.1", port: 5114}</code> (or the string <code>"127.0.0.1:5114"</code>), or <code>msg.topic = "redirect"</code>
+    with the target in <code>msg.payload</code>. An empty value (<code>null</code>, <code>""</code>, <code>{}</code>) goes back to the configured host/port.
+    It applies to every node that uses the same connection and lasts until the next deploy or restart. <code>msg.redirect</code> may travel with a normal read/write message: if the target changed, that message only reconnects (no read/write, no output); if it is already the target, the message is processed normally. <code>msg.topic = "redirect"</code> only changes the target.
+    While redirected, the node status shows the target, e.g. <code>Good → 127.0.0.1:5114</code>.</i></p>
   </dl>
   <h3>Outputs</h3>
   <dl class="message-properties">

@@ -237,6 +237,53 @@ const CASOS = {
         await espera(4000);
         const e = await estado("CLP" + n);
         confere("disconnect: a conexão fica fechada (libera a vaga do CLP)", e.conexoes === 0, e);
+    },
+    async redirect_troca_o_destino(n) {
+        // CLP n é o "real" da configuração; CLP n+1 faz o papel do simulador
+        const real = "CLP" + n, sim = "CLP" + (n + 1);
+        await ctl("POST", "/lote", [{ plc: real, dev: "X1", v: 1 }, { plc: real, dev: "X2", v: 0 }, { plc: sim, dev: "X1", v: 0 }, { plc: sim, dev: "X2", v: 1 }]);
+        const pool = novoPool(), c = pool.get(BASE + n, HOST, OPC());
+        const lig = r => (r.valor || []).map((b, i) => b ? i : -1).filter(i => i >= 0).join(",");
+        let r = await esperarLeitura(c, "X0,8", 6000);
+        confere("redirect: antes, lê o CLP da configuração", lig(r) === "1", r);
+        let d = c.redirect(HOST, BASE + n + 1);
+        confere("redirect: getDestination informa o novo destino", d.redirected && d.changed === true && d.port === BASE + n + 1 && d.configured.port === BASE + n, d);
+        r = await esperarLeitura(c, "X0,8", 8000);
+        await espera(1500);
+        let ea = await estado(real), eb = await estado(sim);
+        confere("redirect: passa a ler o outro destino", lig(r) === "2", r);
+        confere("redirect: solta a conexão do CLP original e fica com uma só no novo", ea.conexoes === 0 && eb.conexoes === 1, [ea.conexoes, eb.conexoes]);
+        const mesmo = c.redirect(HOST, BASE + n + 1);
+        await espera(1500);
+        eb = await estado(sim);
+        confere("redirect para o mesmo destino não reconecta", mesmo.redirected && mesmo.changed === false && eb.conexoes === 1 && eb.recusadas === 0, eb);
+        let erro = null;
+        try { c.redirect(HOST, 70000); } catch (e) { erro = e.message; }
+        r = await ler(c, "X0,8");
+        confere("redirect com porta inválida é recusado e a leitura continua no destino atual", !!erro && lig(r) === "2", { erro, r });
+        await ctl("POST", "/offline", { plc: sim, v: true });
+        await espera(2500);
+        await ctl("POST", "/offline", { plc: sim, v: false });
+        r = await esperarLeitura(c, "X0,8", 12000);
+        confere("redirect: após queda, a reconexão automática volta ao destino redirecionado", lig(r) === "2", r);
+        const segundo = pool.get(BASE + n, HOST, OPC());
+        confere("redirect: outro nó da mesma conexão já nasce redirecionado", segundo === c && segundo.getDestination().redirected, segundo.getDestination());
+        segundo.disconnect();
+        d = c.redirect(null);
+        r = await esperarLeitura(c, "X0,8", 8000);
+        await espera(1500);
+        ea = await estado(real); eb = await estado(sim);
+        confere("redirect(null) volta ao destino da configuração", !d.redirected && lig(r) === "1", [d, r]);
+        confere("redirect(null): uma conexão no original e nenhuma no outro", ea.conexoes === 1 && eb.conexoes === 0, [ea.conexoes, eb.conexoes]);
+        c.redirect(HOST, BASE + n + 1);
+        await esperarLeitura(c, "X0,8", 8000);
+        c.disconnect();
+        await espera(2500);
+        ea = await estado(real); eb = await estado(sim);
+        confere("disconnect com redirect ativo fecha a conexão redirecionada", ea.conexoes === 0 && eb.conexoes === 0, [ea.conexoes, eb.conexoes]);
+        const novo = novoPool().get(BASE + n, HOST, OPC());
+        confere("depois de fechar (deploy), a conexão nova volta ao destino da configuração", !novo.getDestination().redirected, novo.getDestination());
+        novo.disconnect();
     }
 };
 

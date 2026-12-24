@@ -58,6 +58,11 @@ module.exports = function(RED) {
       node.status({ fill: "yellow", shape: "ring", text: "initialising" });
 
       // ouvintes guardados para serem removidos quando o nó fechar (deploy)
+      // Status com o destino quando a conexão foi redirecionada (msg.redirect), ex.: "Good → 127.0.0.1:5114"
+      var comDestino = function(t) {
+        var d = node.connection.getDestination ? node.connection.getDestination() : null;
+        return d && d.redirected ? t + " → " + d.host + ":" + d.port : t;
+      };
       node.mcListeners = [];
       var ouvir = function(ev, fn) {
         node.connection.on(ev, fn);
@@ -69,10 +74,10 @@ module.exports = function(RED) {
         node.busy = false;
       });
       ouvir("open", function(error) {
-        node.status({ fill: "green", shape: "dot", text: "connected" });
+        node.status({ fill: "green", shape: "dot", text: comDestino("connected") });
       });
       ouvir("close", function(error) {
-        node.status({ fill: "red", shape: "dot", text: "not connected" });
+        node.status({ fill: "red", shape: "dot", text: comDestino("not connected") });
         node.busy = false;
       });
       function handleError(err, msg, node, config, dont_send_msg){
@@ -135,7 +140,7 @@ module.exports = function(RED) {
         if (problem) {
           node.status({ fill: "grey", shape: "ring", text: "Quality Issue" });
         } else {
-          node.status({ fill: "green", shape: "dot", text: "Good" });
+          node.status({ fill: "green", shape: "dot", text: comDestino("Good") });
         }
 
         // msg.deviceCode
@@ -224,6 +229,25 @@ module.exports = function(RED) {
         }
       }
 
+      // Aponta a conexão (e todos os nós dela) para outro host/porta sem deploy, ex. um simulador de CLP.
+      // Devolve false quando o destino já era esse (nada mudou); true quando reconectou ou deu erro.
+      function aplicarRedirect(alvo, msg) {
+        if (typeof alvo === "string" && alvo.trim() !== "") {
+          var partes = alvo.trim().split(":");
+          alvo = { host: partes[0], port: partes[1] };
+        }
+        try {
+          var d = alvo && typeof alvo === "object" ? node.connection.redirect(alvo.host, alvo.port) : node.connection.redirect(null);
+          if (!d.changed) return false;
+          node.status({ fill: "yellow", shape: "ring", text: "redirect → " + d.host + ":" + d.port + (d.redirected ? "" : " (configured)") });
+          return true;
+        } catch (e) {
+          node.status({ fill: "red", shape: "ring", text: "redirect error" });
+          handleError(e, msg, node, node.errorHandling, true);
+          return true;
+        }
+      }
+
       this.on("input", function(msg) {
         if (msg.disconnect === true || msg.topic === "disconnect") {
           this.connection.closeConnection();
@@ -233,8 +257,16 @@ module.exports = function(RED) {
           return;
         } else if (msg.reinitialize === true || msg.topic === "reinitialize") {
           this.connection.reinitialize();
-          return; 
+          return;
+        } else if (msg.topic === "redirect") {
+          // só troca o destino: alvo em msg.payload ({host, port} ou "host:porta"; vazio volta ao configurado)
+          aplicarRedirect(msg.payload, msg);
+          return;
         }
+        // msg.redirect junto com uma leitura/escrita: aplica o destino antes. Se ele mudou, esta mensagem só
+        // reconecta (não lê/escreve nesta vez); se já era esse, segue normal. Assim dá para mandar o destino em toda
+        // leitura periódica (ex.: inject com msg.redirect vindo do contexto) sem reconectar a cada vez.
+        if (msg.redirect !== undefined && aplicarRedirect(msg.redirect, msg) !== false) return;
 
         if (node.busy) return; //TODO: Consider queueing inputs?
 
@@ -306,7 +338,7 @@ module.exports = function(RED) {
           return;
         }
       });
-      node.status({ fill: "green", shape: "ring", text: "ready" });
+      node.status({ fill: "green", shape: "ring", text: comDestino("ready") });
       // Fechamento pelo evento "close" do Node-RED. Antes o pacote sobrescrevia node.close(), o que pulava o
       // fechamento interno do Node-RED e deixava o temporizador de timeout e os ouvintes da conexão para trás.
       node.on("close", function(removed, done) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 (fork TDI)
+
+- `msg.redirect`: aponta a conexão para outro host/porta sem deploy, por exemplo um simulador de CLP. Vazio volta ao configurado. Vale para todos os nós da conexão e dura até o próximo deploy ou reinício. Pode ir junto com a leitura periódica: se o destino mudou, a mensagem só reconecta; se é o mesmo, lê normalmente. `msg.topic = "redirect"` (destino em `msg.payload`) só troca o destino.
+- O status dos nós e o log do pool mostram o destino quando a conexão está redirecionada.
+- O pool guarda uma cópia própria das opções da conexão.
+- Testes do redirect no driver (12) e nos nós (11).
+
 ## 1.3.0 (fork TDI)
 
 - Reconexão automática ligada por padrão (o teste de `autoConnect` comparava com o texto `"undefined"` e ela nunca ligava).

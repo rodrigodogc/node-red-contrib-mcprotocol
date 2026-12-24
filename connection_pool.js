@@ -34,7 +34,7 @@ module.exports = {
 
     if (!pool[id]) {
       pool[id] = (function() {
-        var options = opts || {};
+        var options = Object.assign({}, opts || {}); // cópia própria: o redirect muda host/porta só desta conexão
         options.host = host;
         options.port = port;
         options.protocol = options.protocol || "TCP";
@@ -48,18 +48,25 @@ module.exports = {
         options.logLevel = options.logLevel || "WARN";
         util.log(`[mcprotocol] adding new connection to pool ~ ${id}`);
 
+        var configurado = { host: host, port: port }; // destino da configuração; o redirect pode trocar o atual
         var mcp = null;           // conexão atual; trocada só em reinitialize()
         var connecting = false;
         var connectingSince = 0;
         var reconnectTimer = null; // no máximo uma reconexão agendada por vez
         var listeners = [];        // ouvintes dos nós, religados na conexão nova depois de reinitialize()
 
+        // id do pool e, se redirecionada, o destino atual (para o log não dizer um endereço e conectar em outro)
+        function rotulo() {
+          var outro = String(options.host) !== String(configurado.host) || Number(options.port) !== Number(configurado.port);
+          return outro ? `${id} -> ${options.host}:${options.port}` : id;
+        }
+
         function agendarReconexao(origem) {
           if (!options.autoConnect || options.preventAutoReconnect || reconnectTimer) return;
           reconnectTimer = setTimeout(function() {
             reconnectTimer = null;
             if (options.autoConnect && !options.preventAutoReconnect && mcp) {
-              util.log(`[mcprotocol] autoConnect call from ${origem} handler ~ ${id}`);
+              util.log(`[mcprotocol] autoConnect call from ${origem} handler ~ ${rotulo()}`);
               obj.connect();
             }
           }, RECONECTAR_MS);
@@ -81,18 +88,18 @@ module.exports = {
           // antiga podia reconectar sozinha e ocupar a única vaga MC do CLP.
           m.on("error", function(e) {
             if (m !== mcp) return;
-            util.log(`[mcprotocol] error ~ ${id}: ${e}`);
+            util.log(`[mcprotocol] error ~ ${rotulo()}: ${e}`);
             connecting = false;
             agendarReconexao("error");
           });
           m.on("open", function() {
             if (m !== mcp) return;
-            util.log(`[mcprotocol] connected ~ ${id}`);
+            util.log(`[mcprotocol] connected ~ ${rotulo()}`);
             connecting = false;
           });
           m.on("close", function() {
             if (m !== mcp) return;
-            util.log(`[mcprotocol] connection closed ~ ${id}`);
+            util.log(`[mcprotocol] connection closed ~ ${rotulo()}`);
             connecting = false;
             agendarReconexao("close");
           });
@@ -182,6 +189,36 @@ module.exports = {
             connecting = false;
             if (antiga) antiga.dropConnection();
             obj.connect();
+          },
+          // Para onde a conexão aponta agora. redirected = true quando difere do host/porta da configuração.
+          getDestination: function() {
+            return {
+              host: options.host,
+              port: Number(options.port),
+              redirected: String(options.host) !== String(configurado.host) || Number(options.port) !== Number(configurado.port),
+              configured: { host: configurado.host, port: Number(configurado.port) }
+            };
+          },
+          // Aponta a conexão para outro host/porta sem deploy (ex.: um simulador de CLP) e reconecta.
+          // Sem host (null, {} ou ""), volta para o destino da configuração. Vale para todos os nós desta
+          // conexão e dura até o próximo deploy ou reinício do Node-RED.
+          redirect: function(novoHost, novaPorta) {
+            var alvo;
+            if (novoHost === undefined || novoHost === null || String(novoHost).trim() === "") {
+              alvo = { host: configurado.host, port: Number(configurado.port) };
+            } else {
+              var p = novaPorta === undefined || novaPorta === null || novaPorta === "" ? Number(configurado.port) : Number(novaPorta);
+              if (!Number.isInteger(p) || p < 1 || p > 65535) throw new Error("redirect: invalid port '" + novaPorta + "'");
+              alvo = { host: String(novoHost).trim(), port: p };
+            }
+            if (String(alvo.host) === String(options.host) && alvo.port === Number(options.port)) {
+              return Object.assign(obj.getDestination(), { changed: false }); // já aponta para lá: não reconecta
+            }
+            util.log(`[mcprotocol] redirect ~ ${id} -> ${alvo.host}:${alvo.port}`);
+            options.host = alvo.host;
+            options.port = alvo.port;
+            obj.reinitialize();
+            return Object.assign(obj.getDestination(), { changed: true });
           }
         };
 

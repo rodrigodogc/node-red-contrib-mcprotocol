@@ -7,7 +7,7 @@ Este é um fork do [node-red-contrib-mcprotocol](https://github.com/Steve-Mcl/no
 
 Os tipos de nó continuam os mesmos (`MC Read`, `MC Write`, `MC Protocol Connection`). Fluxos feitos para o pacote original funcionam sem mudança.
 
-## O que este fork corrige (versão 1.3.0)
+## O que este fork corrige (desde a versão 1.3.0)
 
 | # | Problema no original | Sintoma em campo | Correção |
 |---|---|---|---|
@@ -22,6 +22,24 @@ Também foi retirado o `console.error` que cada nó fazia a cada tentativa de re
 
 O comportamento padrão não muda para quem não usa FX5U: com **Octal Input/Output** desligado, X e Y continuam em hexadecimal, como na série Q/L/R.
 
+## Novo na versão 1.4.0: redirecionar a conexão sem deploy
+
+Qualquer `MC Read` ou `MC Write` aceita `msg.redirect` para apontar a conexão para outro host/porta na hora, sem deploy. Isso serve, por exemplo, para trocar um CLP real por um simulador de CLP e voltar depois:
+
+```js
+msg.redirect = { host: "127.0.0.1", port: 5114 };   // ou "127.0.0.1:5114"
+msg.redirect = null;                                 // volta ao host/porta do nó de conexão
+```
+
+- `msg.redirect` pode vir junto com a leitura ou escrita normal. Se o destino mudou, essa mensagem só reconecta: não lê nem escreve nessa vez, e não gera saída. Se o destino já era esse, a mensagem segue normal. Assim dá para mandar o destino em toda leitura periódica, por exemplo num inject com `msg.redirect` vindo do contexto do fluxo, sem reconectar a cada vez. Isso também refaz o redirect depois de um deploy parcial.
+- Para só trocar o destino, sem ler, use `msg.topic = "redirect"` com o destino em `msg.payload`.
+
+- Vale para a conexão inteira, ou seja, para todos os nós que usam o mesmo nó de conexão. Basta mandar para um deles.
+- A conexão antiga é fechada antes de abrir a nova. Com o FX5U, que aceita uma conexão MC por porta, a vaga do CLP fica livre.
+- A reconexão automática continua apontando para o destino redirecionado.
+- Dura até o próximo deploy dos nós ou o reinício do Node-RED. Depois disso, a conexão volta ao que está configurado.
+- O status dos nós mostra o destino enquanto estiver redirecionado, por exemplo `Good → 127.0.0.1:5114`. Destino inválido (porta fora de 1–65535) segue o tratamento de erro do nó e mantém o destino atual.
+
 ## Instalação
 
 Requisitos: Node-RED 2.0 ou mais novo, Node.js 14 ou mais novo.
@@ -32,7 +50,7 @@ Na pasta de usuário do Node-RED (normalmente `~/.node-red`; no Docker, `/data`)
 
 ```sh
 cd ~/.node-red
-npm install github:rodrigodogc/node-red-contrib-mcprotocol#v1.3.0
+npm install github:rodrigodogc/node-red-contrib-mcprotocol#v1.4.0
 ```
 
 Depois reinicie o Node-RED. A versão fica registrada no `package.json` da pasta, então reinstalações e cópias da pasta mantêm o fork.
@@ -40,14 +58,14 @@ Depois reinicie o Node-RED. A versão fica registrada no `package.json` da pasta
 ### Node-RED em Docker
 
 ```sh
-docker exec <container> sh -c "cd /data && npm install github:rodrigodogc/node-red-contrib-mcprotocol#v1.3.0"
+docker exec <container> sh -c "cd /data && npm install github:rodrigodogc/node-red-contrib-mcprotocol#v1.4.0"
 docker restart <container>
 ```
 
 A imagem oficial `nodered/node-red` já tem `git`. Se a sua não tiver, use o arquivo da versão:
 
 ```sh
-docker exec <container> sh -c "cd /data && npm install https://github.com/rodrigodogc/node-red-contrib-mcprotocol/archive/refs/tags/v1.3.0.tar.gz"
+docker exec <container> sh -c "cd /data && npm install https://github.com/rodrigodogc/node-red-contrib-mcprotocol/archive/refs/tags/v1.4.0.tar.gz"
 ```
 
 ### Sem internet no servidor
@@ -55,10 +73,10 @@ docker exec <container> sh -c "cd /data && npm install https://github.com/rodrig
 Num computador com o repositório:
 
 ```sh
-npm pack            # gera node-red-contrib-mcprotocol-1.3.0.tgz
+npm pack            # gera node-red-contrib-mcprotocol-1.4.0.tgz
 ```
 
-Copie o `.tgz` para o servidor e instale com `npm install /caminho/node-red-contrib-mcprotocol-1.3.0.tgz` na pasta do Node-RED, ou envie pelo editor: **Menu → Gerenciar paleta → Instalar → ícone de upload**.
+Copie o `.tgz` para o servidor e instale com `npm install /caminho/node-red-contrib-mcprotocol-1.4.0.tgz` na pasta do Node-RED, ou envie pelo editor: **Menu → Gerenciar paleta → Instalar → ícone de upload**.
 
 ### Trocando o pacote original por este fork
 
@@ -86,7 +104,7 @@ Com o octal ligado, `X22` lê o X22 do GX Works3. Para ler muitos sinais de uma 
 
 - **MC Read**: envie qualquer mensagem para ler o endereço configurado (ou `msg.<campo>`, se o endereço vier da mensagem). A saída pode ser JSON (`{"X10": true, …}`) ou Array.
 - **MC Write**: escreve `msg.payload` (ou o campo configurado) no endereço.
-- Comandos por mensagem para qualquer nó `MC Read` / `MC Write`: `msg.connect = true`, `msg.disconnect = true` ou `msg.reinitialize = true` (ou o mesmo texto em `msg.topic`).
+- Comandos por mensagem para qualquer nó `MC Read` / `MC Write`: `msg.connect = true`, `msg.disconnect = true` ou `msg.reinitialize = true` (ou o mesmo texto em `msg.topic`), e `msg.redirect` (ver acima).
 - Tratamento de erro: `throw` (vai para o nó Catch), `msg` (a mensagem segue com `msg.error`) ou `output2` (erro numa segunda saída).
 
 Recursos herdados do original: TCP e UDP; quadros 1E, 3E e 4E; CLPs A (só 1E), QnA, Q, L e R; modo binário (ASCII não é suportado em 3E/4E). Se o CLP suportar, UDP + 4E costuma ser o mais estável.
@@ -99,8 +117,8 @@ Os testes rodam contra um simulador de FX5U incluído em `test/` (SLMP 3E binár
 npm test
 ```
 
-- `test/testar.js` (40 verificações, ~5 min): octal ligado e desligado, blocos X/Y/M/CN/D, escrita, dois nós na mesma conexão, CLP mudo, CLP desligado na partida, queda com leitura em andamento, redeploy sem conexão fantasma, `reinitialize`, 20 quedas seguidas e 90 s de leitura contínua com quedas e travamentos aleatórios.
-- `test/testar_nos.js` (15 verificações): os três nós com um Node-RED simulado: saída JSON em octal e em hexa, saída Array, endereço vindo da mensagem, tratamento de erro, `MC Write`, deploys seguidos, comandos `connect`/`disconnect`/`reinitialize` e deploys parciais sem acúmulo de ouvintes.
+- `test/testar.js` (52 verificações, ~5 min): octal ligado e desligado, blocos X/Y/M/CN/D, escrita, dois nós na mesma conexão, CLP mudo, CLP desligado na partida, queda com leitura em andamento, redeploy sem conexão fantasma, `reinitialize`, 20 quedas seguidas, 90 s de leitura contínua com quedas e travamentos aleatórios e o `redirect` (troca de destino, volta ao configurado, porta inválida, queda no destino redirecionado e deploy com redirect ativo).
+- `test/testar_nos.js` (26 verificações): os três nós com um Node-RED simulado: saída JSON em octal e em hexa, saída Array, endereço vindo da mensagem, tratamento de erro, `MC Write`, deploys seguidos, comandos `connect`/`disconnect`/`reinitialize` deploys parciais sem acúmulo de ouvintes e `msg.redirect` (leitura e escrita no novo destino, status, erro e volta).
 
 Cada correção da tabela acima foi conferida desfazendo-a e vendo o teste correspondente falhar.
 
