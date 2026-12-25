@@ -317,7 +317,7 @@ MCProtocol.prototype.initiateConnection = function (cParam, callback) {
 MCProtocol.prototype.dropConnection = function () {
 	var self = this;
 	outputLog(`dropConnection() called`, "TRACE", self.connectionID);
-	if(self.connectionParams.protocol == "UDP"){
+	if(self.connectionParams && self.connectionParams.protocol == "UDP"){
 		//TODO - implement UDP
 		try {
 			if(self.netClient){
@@ -576,7 +576,7 @@ function _writeItems(self, arg, value, cb, queuedItem) {
 	}
 
 	let plcitems = [];
-	for (i = 0; i < argArr.length; i++) {
+	for (var i = 0; i < argArr.length; i++) {
 		if (typeof argArr[i] === "string") {
 			let plcitem = new PLCItem(self);
 			plcitem.init(self.translationCB(argArr[i]), argArr[i], self.octalInputOutput, self.frame, self.plcType, valueArr[i]);
@@ -665,7 +665,7 @@ MCProtocol.prototype.findItem = function (useraddr) {
 	var i;
 	var commstate = { value: self.connectionState !== 4, quality: 'OK' };
 	if (useraddr === '_COMMERR') { return commstate; }
-	for (i = 0; i < self.polledReadBlockList.length; i++) {
+	for (var i = 0; i < self.polledReadBlockList.length; i++) {
 		if (self.polledReadBlockList[i].useraddr === useraddr) { return self.polledReadBlockList[i]; }
 	}
 	return undefined;
@@ -696,7 +696,7 @@ MCProtocol.prototype.addItemsNow = function (arg, action, cb) {
 			outputLog(`Dropping bad request item '${arg}'`, "WARN");
 		}
 	} else if (Array.isArray(arg)) {
-		for (i = 0; i < arg.length; i++) {
+		for (var i = 0; i < arg.length; i++) {
 			if (typeof arg[i] === "string" && arg[i] !== "_COMMERR") {
 				//plcitem = stringToMCAddr(self.translationCB(arg[i]), arg[i], self.octalInputOutput, self.frame, self.plcType);
 				let plcitem = new PLCItem(self);
@@ -720,7 +720,7 @@ MCProtocol.prototype.addItemsNow = function (arg, action, cb) {
 	}
 
 	// Validity check.  
-	for (i = self.polledReadBlockList.length - 1; i >= 0; i--) {
+	for (var i = self.polledReadBlockList.length - 1; i >= 0; i--) {
 		if (self.polledReadBlockList[i] === undefined) {
 			self.polledReadBlockList.splice(i, 1);
 			outputLog("Dropping an undefined request item.", "WARN");
@@ -736,13 +736,14 @@ MCProtocol.prototype.removeItems = function (arg) {
 }
 
 MCProtocol.prototype.removeItemsNow = function (arg) {
+	var j; // local (they leaked as globals shared by every connection)
 	var self = this;
 	var i;
 	self.removeItemsFlag = false;
 	if (typeof arg === "undefined") {
 		self.polledReadBlockList = [];
 	} else if (typeof arg === "string") {
-		for (i = 0; i < self.polledReadBlockList.length; i++) {
+		for (var i = 0; i < self.polledReadBlockList.length; i++) {
 			outputLog('TCBA ' + self.translationCB(arg), "TRACE");
 			if (self.polledReadBlockList[i].addr === self.translationCB(arg)) {
 				outputLog('Splicing', "TRACE");
@@ -750,7 +751,7 @@ MCProtocol.prototype.removeItemsNow = function (arg) {
 			}
 		}
 	} else if (Array.isArray(arg)) {
-		for (i = 0; i < self.polledReadBlockList.length; i++) {
+		for (var i = 0; i < self.polledReadBlockList.length; i++) {
 			for (j = 0; j < arg.length; j++) {
 				if (self.polledReadBlockList[i].addr === self.translationCB(arg[j])) {
 					self.polledReadBlockList.splice(i, 1);
@@ -855,7 +856,7 @@ function _readItems(self, arg, cb, queuedItem) {
 	}
 
 	let plcitems = [];
-	for (i = 0; i < argArr.length; i++) {
+	for (var i = 0; i < argArr.length; i++) {
 		if (typeof argArr[i] === "string" && argArr[i] !== "_COMMERR") {
 			let plcitem = new PLCItem(self);
 			plcitem.init(self.translationCB(argArr[i]), argArr[i], self.octalInputOutput, self.frame, self.plcType, undefined /*not writing*/);
@@ -938,10 +939,11 @@ MCProtocol.prototype.clearReadPacketTimeouts = function () {
 }
 
 MCProtocol.prototype.clearWritePacketTimeouts = function () {
+	var i; // local (they leaked as globals shared by every connection)
 	var self = this;
 	outputLog('Clearing write PacketTimeouts', "DEBUG", self.connectionID);
 	// Before we initialize the readPacketArray, we need to loop through all of them and clear timeouts.  
-	for (i = 0; i < self.writePacketArray.length; i++) {
+	for (var i = 0; i < self.writePacketArray.length; i++) {
 		clearTimeout(self.writePacketArray[i].timeout);
 		self.writePacketArray[i].sent = false;
 		self.writePacketArray[i].rcvd = false;
@@ -949,6 +951,7 @@ MCProtocol.prototype.clearWritePacketTimeouts = function () {
 }
 
 MCProtocol.prototype.prepareWritePacket = function (itemList) {
+	var i, j; // local (they leaked as globals shared by every connection)
 	outputLog("####################  prepareWritePacket() ####################", "TRACE");
 
 	var self = this;
@@ -968,7 +971,10 @@ MCProtocol.prototype.prepareWritePacket = function (itemList) {
 	itemList[0].block = thisBlock;
 
 	// Just push the items into blocks and figure out the write buffers
-	for (i = 0; i < itemList.length; i++) {
+	for (var i = 0; i < itemList.length; i++) {
+		// prepareWriteData() picks the byte order from item.isAscii, which toBuffer() only sets later. Without this,
+		// ASCII writes of INT/DINT/REAL/... went out little-endian and the PLC stored the bytes swapped.
+		itemList[i].isAscii = self.isAscii;
 		if (itemList[i].prepareWriteData()) {
 			itemList[i].writeBuffer._instance = itemList[i]._instance;
 			self.globalWriteBlockList.push(itemList[i]); // Remember - by reference.  
@@ -980,7 +986,7 @@ MCProtocol.prototype.prepareWritePacket = function (itemList) {
   }
 
 	// Split the blocks into requests, if they're too large.  
-	for (i = 0; i < self.globalWriteBlockList.length; i++) {
+	for (var i = 0; i < self.globalWriteBlockList.length; i++) {
 		let block = self.globalWriteBlockList[i];
 		var startElement = block.offset;
 		var remainingLength = block.byteLengthWrite;
@@ -1071,6 +1077,7 @@ MCProtocol.prototype.prepareWritePacket = function (itemList) {
 }
 
 MCProtocol.prototype.prepareReadPacket = function (items) {
+	var i, j; // local (they leaked as globals shared by every connection)
 	outputLog("####################  prepareReadPacket() ####################", "TRACE");
 
 	const fnstarttime = process.hrtime();
@@ -1082,7 +1089,7 @@ MCProtocol.prototype.prepareReadPacket = function (items) {
 	let blocklist = []; //self.globalReadBlockList
 
 	// Validity check.  
-	for (i = itemList.length - 1; i >= 0; i--) {
+	for (var i = itemList.length - 1; i >= 0; i--) {
 		if (itemList[i] === undefined) {
 			itemList.splice(i, 1);
 			outputLog("Dropping an undefined request item.", "WARN", self.connectionID);
@@ -1154,7 +1161,7 @@ MCProtocol.prototype.prepareReadPacket = function (items) {
 	itemList[0].block = thisBlock;
 
 	// Optimize the items into blocks
-	for (i = 1; i < itemList.length; i++) {
+	for (var i = 1; i < itemList.length; i++) {
 		maxByteRequest = itemList[i].maxWordLength() * 2; 
 
 		if ((itemList[i].areaMCCode !== blocklist[thisBlock].areaMCCode) ||   	// Can't optimize between areas
@@ -1222,7 +1229,7 @@ MCProtocol.prototype.prepareReadPacket = function (items) {
 	var thisRequest = 0;
 
 	// Split the blocks into requests, if they're too large.  
-	for (i = 0; i < blocklist.length; i++) {
+	for (var i = 0; i < blocklist.length; i++) {
 		// Always create a request for a globalReadBlockList. 
 		let blockListItem = blocklist[i];
 		// How many parts?
@@ -1329,9 +1336,10 @@ MCProtocol.prototype.prepareReadPacket = function (items) {
 }
 
 function clearPacketTimeouts(packetArray) {
+	var i; // local (they leaked as globals shared by every connection)
 	outputLog('Clearing read PacketTimeouts', 3);
 	// Before we initialize the readPacketArray, we need to loop through all of them and clear timeouts.  
-	for (i = 0; i < packetArray.length; i++) {
+	for (var i = 0; i < packetArray.length; i++) {
 		clearTimeout(packetArray[i].timeout);
 		packetArray[i].sent = false;
 		packetArray[i].rcvd = false;
@@ -1349,7 +1357,7 @@ MCProtocol.prototype.sendReadPacket = function (arg) {
 	var sentCount = 0;
 	outputLog("####################  sendReadPacket() ####################", 3, self.connectionID);
 
-	for (i = 0; i < self.readPacketArray.length; i++) {
+	for (var i = 0; i < self.readPacketArray.length; i++) {
 		let readPacket = self.readPacketArray[i];
 		if (readPacket.sent) { continue; }
 		if (self.parallelJobsNow >= self.maxParallel) { continue; }
@@ -1434,6 +1442,7 @@ MCProtocol.prototype.sendReadPacket = function (arg) {
 }
 
 MCProtocol.prototype.sendWritePacket = function () {
+	var i; // local (they leaked as globals shared by every connection)
 	var self = this;
 	var curLength, flagReconnect = false;
 	var sentCount = 0
@@ -1441,7 +1450,7 @@ MCProtocol.prototype.sendWritePacket = function () {
 
 	//self.writeInQueue = false;
 
-	for (i = 0; i < self.writePacketArray.length; i++) {
+	for (var i = 0; i < self.writePacketArray.length; i++) {
 		let writePacket = self.writePacketArray[i];
 		if (writePacket.sent) { continue; }
 		if (self.parallelJobsNow >= self.maxParallel) { continue; }
@@ -1575,7 +1584,11 @@ MCProtocol.prototype.onResponse = function (rawdata, rinfo) {
 		//1E and 3E dont have seq number. Ideally for 4E frame, we would send all frames (upto buffer capability) & match up the responses to the sequence numbers
 		rh.seqNum = self.lastPacketSent.seqNum;
 	}
-	if(rh.valid == false && rh.lastError) {
+	// A reply with a non-zero end code (e.g. C051, C056) is a real answer from the PLC: hand it to the read/write
+	// handlers so the request finishes now with bad quality and the end code. Before, it was dropped and every
+	// such request waited for the timeout, which also reset the connection.
+	var plcRejected = rh.valid == false && !!rh.endCode && rh.response === rh.expectedResponse;
+	if(rh.valid == false && rh.lastError && !plcRejected) {
 		outputLog(rh.lastError + " - dropping packet", "ERROR");
 		outputLog(rh,"TRACE");
 		return null;		
@@ -1585,7 +1598,8 @@ MCProtocol.prototype.onResponse = function (rawdata, rinfo) {
 		outputLog(rh,"TRACE");
 		return null;
 	}
-	if(rh.valid){
+	if(rh.valid || plcRejected){
+		if (plcRejected) outputLog(rh.lastError, "WARN");
 		if (_isReading) {
 			isReadResponse = true;
 			outputLog("Received Read Response", "DEBUG");
@@ -1604,6 +1618,7 @@ MCProtocol.prototype.onResponse = function (rawdata, rinfo) {
 }
 
 MCProtocol.prototype.writeResponse = function (data, decodedHeader) {
+	var packetCounter, itemCount, anyBadQualities; // local (they leaked as globals shared by every connection)
 	var self = this;
 	var dataPointer = 2, i, sentPacketNum;
 
@@ -1648,7 +1663,7 @@ MCProtocol.prototype.writeResponse = function (data, decodedHeader) {
 		outputLog("writePacketArray not done sending - calling sendWritePacket() again", "WARN");
 		self.sendWritePacket();
 	} else {
-		for (i = 0; i < self.writePacketArray.length; i++) {
+		for (var i = 0; i < self.writePacketArray.length; i++) {
 			self.writePacketArray[i].sent = false;
 			self.writePacketArray[i].rcvd = false;
 		}
@@ -1656,7 +1671,7 @@ MCProtocol.prototype.writeResponse = function (data, decodedHeader) {
 		anyBadQualities = false;
 		let results = {};//items to send to callback
 
-		for (i = 0; i < self.globalWriteBlockList.length; i++) {
+		for (var i = 0; i < self.globalWriteBlockList.length; i++) {
 			// Post-process the write code and apply the quality.  
 			// Loop through the global block list...
 			let theItem = self.globalWriteBlockList[i];
@@ -1665,7 +1680,7 @@ MCProtocol.prototype.writeResponse = function (data, decodedHeader) {
 				anyBadQualities = true;
 			}
 		}
-		for (i = 0; i < self.globalWriteBlockList.length; i++) {
+		for (var i = 0; i < self.globalWriteBlockList.length; i++) {
 			// Post-Post-process the write code, colate results and send callbacks  
 			// Loop through the global block list...
 			let theItem = self.globalWriteBlockList[i];
@@ -1702,6 +1717,7 @@ MCProtocol.prototype.writeResponse = function (data, decodedHeader) {
 
 
 MCProtocol.prototype.readResponse = function (data, decodedHeader) {
+	var i, packetCounter, itemCount; // local (they leaked as globals shared by every connection)
 
 	//4E:  Subheader (6 bytes), Access route (5 bytes), Response data length (2 bytes), End code (2 bytes), Response data (variable)
 	//     Data starts at [15]
@@ -1758,7 +1774,7 @@ MCProtocol.prototype.readResponse = function (data, decodedHeader) {
 	if (self.readPacketArray.every(doneSending)) {  // if sendReadPacket returns true we're all done.  
 		// Mark our packets unread for next time.  
 		outputLog('Every packet done sending', "DEBUG", self.connectionID);
-		for (i = 0; i < self.readPacketArray.length; i++) {
+		for (var i = 0; i < self.readPacketArray.length; i++) {
 			self.readPacketArray[i].sent = false;
 			self.readPacketArray[i].rcvd = false;
 		}
@@ -1769,6 +1785,7 @@ MCProtocol.prototype.readResponse = function (data, decodedHeader) {
 		for (var i = 0; i < self.globalReadBlockList.length; i++) {
 			var lengthOffset = 0;
 			let block = self.globalReadBlockList[i];
+			block.lastError = null; block.endCode = null;
 			// For each block, we loop through all the requests.  Remember, for all but large arrays, there will only be one.  
 			for (var j = 0; j < block.requestReference.length; j++) {
 				// Now that our request is complete, we reassemble the BLOCK byte buffer as a 
@@ -1776,6 +1793,7 @@ MCProtocol.prototype.readResponse = function (data, decodedHeader) {
 				let reqRef = block.requestReference[j];
 				reqRef.byteBuffer.copy(block.byteBuffer, lengthOffset, 0, reqRef.byteLength);
 				reqRef.qualityBuffer.copy(block.qualityBuffer, lengthOffset, 0, reqRef.byteLength);
+				if (reqRef.lastError && !block.lastError) { block.lastError = reqRef.lastError; block.endCode = reqRef.endCode; }
 				lengthOffset += reqRef.byteLength;
 			}
 
@@ -1793,6 +1811,11 @@ MCProtocol.prototype.readResponse = function (data, decodedHeader) {
 				result.dataTypeByteLength = itemRef.dtypelen;
 				result.deviceNo = itemRef.offset;
 				result.bitOffset = itemRef.bitOffset;
+				var why = itemRef.lastError ? itemRef : block;   // the error is recorded on the request part that failed
+				if (!result.isGood && why.lastError) {
+					result.error = why.lastError;
+					if (why.endCode) result.endCode = "0x" + Number(why.endCode).toString(16).toUpperCase();
+				}
 
 				if (typeof (itemRef.cb) === 'function') {
 					outputLog("Now calling back item.cb(). Sending the following values...", "DEBUG", self.connectionID);
@@ -1854,7 +1877,7 @@ MCProtocol.prototype.resetNow = function () {
 	var self = this;
 	outputLog('resetNow is happening', "DEBUG");
 	if(self.connectionState == 4){
-		if(self.connectionParams.protocol == "UDP"){
+		if(self.connectionParams && self.connectionParams.protocol == "UDP"){
 				self.netClient.close();
 		} else {
 				self.netClient.end();
@@ -1952,6 +1975,10 @@ function processMBPacket(decodedHeader, theData, theItem, thePointer, frame) {
 
 	if(!decodedHeader || !decodedHeader.valid){
 		theItem.valid = false;
+		if(decodedHeader) {
+			theItem.endCode = decodedHeader.endCode;
+			theItem.endDetail = decodedHeader.endDetail;
+		}
 		if(decodedHeader)
 			theItem.lastError = decodedHeader.lastError || "Response Header is not valid";
 		else
@@ -1962,6 +1989,7 @@ function processMBPacket(decodedHeader, theData, theItem, thePointer, frame) {
 
 	// There is no reported data length to check here - 
 	// reportedDataLength = theData[9];
+	var expectedLength;
 	if (theItem.bitNative && theItem.writeOperation)
 		expectedLength = Math.ceil(theItem.arrayLength / 2);//2 bits are return per byte (pg91)
 	else
@@ -2168,6 +2196,7 @@ function processMBWriteItem(decodedHeader, theItem, thePointer, frame) {
 }
 
 function writePostProcess(theItem) {
+	var arrayIndex; // local (they leaked as globals shared by every connection)
 	var thePointer = 0;
 	theItem.recvTime = Date.now();
 
@@ -2206,6 +2235,7 @@ function writePostProcess(theItem) {
 
 
 function processMCReadItem(theItem, isAscii, frame) {
+	var arrayIndex; // local (they leaked as globals shared by every connection)
 
 	var thePointer = 0, tempBuffer = Buffer.alloc(4);
 	theItem.recvTime = Date.now();
@@ -2322,11 +2352,12 @@ function processMCReadItem(theItem, isAscii, frame) {
 					case "CHAR":
 						// Convert to string.  
 						if (isAscii) {
-							if (arrayIndex % 2) {
-								theItem.value += String.fromCharCode(theItem.byteBuffer.readUInt8(thePointer - 1));
-							} else {
-								theItem.value += String.fromCharCode(theItem.byteBuffer.readUInt8(thePointer + 1));
-							}
+							// ASCII words arrive high byte first; stop at the first NUL, as the binary branch does
+							var cha = theItem.byteBuffer.readUInt8(arrayIndex % 2 ? thePointer - 1 : thePointer + 1);
+							if (cha > 0 && !stringNullFound)
+								theItem.value += String.fromCharCode(cha);
+							else
+								stringNullFound = true;
 						} else {
 							var ch = theItem.byteBuffer.readUInt8(thePointer);
 							if (ch > 0 && !stringNullFound)
@@ -2470,6 +2501,7 @@ function processMCReadItem(theItem, isAscii, frame) {
 function isQualityOK(obj) {
 
 	var isGood = function (q) {
+		var i; // local (they leaked as globals shared by every connection)
 		if (typeof q === "object") {
 			if (q.value == MCProtocol.prototype.enumOPCQuality.good.value || obj.value == MCProtocol.prototype.enumOPCQuality.goodForced.value) { return true; }
 		} else if (typeof q === "string") {
@@ -2481,7 +2513,7 @@ function isQualityOK(obj) {
 	}
 
 	if (Array.isArray(obj)) {
-		for (i = 0; i < obj.length; i++) {
+		for (var i = 0; i < obj.length; i++) {
 			if (isGood(obj[i]) == false) {
 				return false;
 			}
@@ -3020,7 +3052,7 @@ function PLCItem(owner) { // Object
 		if (typeof (theItem.plcType) === 'undefined') {
 			theItem.enumDeviceCodeSpec = MCProtocol.prototype.enumDeviceCodeSpecQ;//default to Q/L series
 		} else {			
-			theItem.enumDeviceCodeSpec = MCProtocol.prototype['enumDeviceCodeSpec' + self.plcType];
+			theItem.enumDeviceCodeSpec = MCProtocol.prototype['enumDeviceCodeSpec' + theItem.plcType] || MCProtocol.prototype.enumDeviceCodeSpecQ;
 		}
 		
 		if (typeof (theItem.frame) === 'undefined') {
@@ -3341,6 +3373,7 @@ function PLCItem(owner) { // Object
 	}
 
 	this.toBuffer =	function _MCAddrToBuffer(isAscii, frame, plcType, seqNum, network, PCStation, PLCStation, PLCModuleNo) {
+		var pos; // local (they leaked as globals shared by every connection)
 		var self = this;
 		var writeOperation = self.writeValue === undefined ? false : true;
 		var writeLength, MCCommand = Buffer.alloc(2500);
@@ -3379,7 +3412,6 @@ function PLCItem(owner) { // Object
 
 		if (frame === '1E') {
 	
-			headerLength = 4;
 	
 			MCCommand[0] = self.subHeader ;
 			MCCommand[1] = 0xff;
@@ -3679,6 +3711,7 @@ function PLCItem(owner) { // Object
 	}
 
 	this.prepareWriteData = function _prepareWriteData() {
+		var arrayIndex; // local (they leaked as globals shared by every connection)
 		var thePointer, theByte, problem = false;
 		var theItem = this;
 		var isAscii = theItem.isAscii;
@@ -3934,7 +3967,7 @@ function binarize(buf) {
 	var i, newBuf;
 	if (buf && !(buf.length % 2)) {
 		newBuf = Buffer.alloc(buf.length / 2);
-		for (i = 0; i < buf.length; i += 2) {
+		for (var i = 0; i < buf.length; i += 2) {
 			newBuf[i / 2] = parseInt("0x" + buf.toString('ascii', i, i + 2));
 			if (isNaN(newBuf[i / 2])) {
 				return undefined;
@@ -3949,7 +3982,7 @@ function asciize(buf) {
 	var i, newBuf;
 	if (buf) {
 		newBuf = Buffer.alloc(buf.length * 2);
-		for (i = 0; i < buf.length; i += 1) {
+		for (var i = 0; i < buf.length; i += 1) {
 			newBuf.write(zeroPad(buf[i], 2), i * 2, 2, 'ascii');
 		}
 		return newBuf;

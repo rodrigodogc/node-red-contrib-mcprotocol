@@ -1,0 +1,238 @@
+<!--
+MIT License
+
+Copyright (c) 2026 Rodrigo Silva
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+
+<style>
+  .mcplc-form > .form-row > label:first-of-type { width: 130px !important; }
+  .mcplc-form > .form-row > input[type="text"], .mcplc-form > .form-row > select { width: calc(70% - 30px) !important; }
+  .mcplc-form .mcplc-note { margin-left: 134px; font-size: 0.9em; opacity: 0.8; }
+  .mcplc-live { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--red-ui-secondary-border-color, #ccc); border-radius: 4px;
+    font-family: monospace; font-size: 11px; max-height: 160px; overflow: auto; white-space: pre-wrap; }
+</style>
+
+<script type="text/javascript">
+  RED.nodes.registerType('MC PLC', {
+    category: 'MITSUBISHI',
+    color: '#B9A6E3',
+    paletteLabel: 'MC PLC',
+    defaults: {
+      name: { value: "" },
+      connection: { value: "", type: "MC Protocol Connection", required: false },
+      series: { value: "iQ-F" },
+      protocol: { value: "TCP" },
+      port: { value: "", validate: function (v) { return v === "" || v === undefined || (/^\d+$/.test(String(v)) && Number(v) >= 1 && Number(v) <= 65535); } },
+      bind: { value: "local" },
+      maxConnections: { value: 1, validate: function (v) { return v === "" || /^\d+$/.test(String(v)); } },
+      delay: { value: 0, validate: function (v) { return v === "" || /^\d+$/.test(String(v)); } },
+      model: { value: "" },
+      memory: { value: "{}" },
+      keepMemory: { value: false },
+      stateScope: { value: "" },
+      stateKey: { value: "mcplc" },
+      outWrites: { value: true },
+      outConnections: { value: true },
+      outErrors: { value: true },
+      outRequests: { value: false }
+    },
+    inputs: 1,
+    outputs: 1,
+    inputLabels: "Commands (set, get, offline, mute, error...)",
+    outputLabels: "Events (write, connect, disconnect, reject) and replies",
+    icon: "font-awesome/fa-microchip",
+    label: function () {
+      if (this.name) return this.name;
+      var c = this.connection && RED.nodes.node(this.connection);
+      return c ? "MC PLC " + (c.name || (c.host + ":" + c.port)) : "MC PLC";
+    },
+    oneditprepare: function () {
+      var node = this;
+      $("#node-input-memory").typedInput({ type: "json", types: ["json"] });
+      function fromConnection() {
+        var id = $("#node-input-connection").val();
+        var c = id && id !== "_ADD_" ? RED.nodes.node(id) : null;
+        $(".mcplc-own").toggle(!c);
+        $(".mcplc-from").toggle(!!c);
+        if (c) {
+          var series = c.octalInputOutput ? "iQ-F (FX5U)" : (c.plcType || "Q");
+          $("#mcplc-from-text").text("Series " + series + ", " + (c.protocol || "TCP") + ". Frames 1E/3E/4E and binary/ASCII are answered as they arrive.");
+        }
+      }
+      $("#node-input-connection").on("change", fromConnection);
+      fromConnection();
+      $("#node-input-stateScope").on("change", function () { $(".mcplc-key").toggle(!!$(this).val()); }).trigger("change");
+
+      $("#mcplc-refresh").on("click", function (e) { e.preventDefault(); live(); });
+      function live() {
+        $.getJSON("mcplc/" + node.id).done(function (s) {
+          var lines = [];
+          lines.push("listening " + s.host + ":" + s.port + " (" + s.protocol + ")  series " + s.series + "  " + s.runState);
+          lines.push("clients " + s.clients.length + "/" + (s.maxConnections || "∞") + "  requests " + s.stats.requests + "  writes " + s.stats.writes + "  errors " + s.stats.errors + "  refused " + s.stats.refused);
+          var f = [s.offline ? "OFFLINE" : "", s.mute ? "NO REPLY" : "", s.error ? "ERROR " + s.error.code : "", s.delay ? "delay " + s.delay + " ms" : ""].filter(Boolean).join("  ");
+          if (f) lines.push(f);
+          var bits = Object.keys(s.bits || {});
+          lines.push("bits on: " + (bits.length ? bits.join(" ") : "none"));
+          var words = Object.keys(s.words || {}).map(function (k) { return k + "=" + s.words[k]; });
+          lines.push("words: " + (words.length ? words.join(" ") : "all zero"));
+          $("#mcplc-live").text(lines.join("\n"));
+        }).fail(function () { $("#mcplc-live").text("Not deployed yet. Deploy, then refresh."); });
+      }
+      live();
+    }
+  });
+</script>
+
+<script type="text/html" data-template-name="MC PLC">
+  <div class="mcplc-form">
+    <div class="form-row">
+      <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+      <input type="text" id="node-input-name" placeholder="PLC name (used by msg.plc and mcplc:NAME)">
+    </div>
+    <div class="form-row">
+      <label for="node-input-connection"><i class="fa fa-plug"></i> Simulates</label>
+      <input type="text" id="node-input-connection">
+    </div>
+    <div class="form-row mcplc-note">Pick the connection this PLC stands in for, or leave it empty to set the series by hand.</div>
+    <div class="form-row mcplc-from mcplc-note" id="mcplc-from-text"></div>
+    <div class="form-row mcplc-own">
+      <label for="node-input-series"><i class="fa fa-microchip"></i> Series</label>
+      <select id="node-input-series">
+        <option value="iQ-F">iQ-F (FX5U) — X/Y in octal</option>
+        <option value="Q">Q</option>
+        <option value="L">L</option>
+        <option value="R">iQ-R</option>
+        <option value="QnA">QnA</option>
+        <option value="A">A</option>
+      </select>
+    </div>
+    <div class="form-row mcplc-own">
+      <label for="node-input-protocol"><i class="fa fa-exchange"></i> Protocol</label>
+      <select id="node-input-protocol"><option value="TCP">TCP</option><option value="UDP">UDP</option></select>
+    </div>
+    <div class="form-row">
+      <label for="node-input-port"><i class="fa fa-random"></i> Port</label>
+      <input type="text" id="node-input-port" placeholder="auto (any free port)">
+    </div>
+    <div class="form-row mcplc-note">Leave it on auto when only this Node-RED talks to the PLC. Set a port for outside tools (GX Works, test scripts).</div>
+    <div class="form-row">
+      <label for="node-input-bind"><i class="fa fa-globe"></i> Accept from</label>
+      <select id="node-input-bind"><option value="local">this computer only</option><option value="all">the whole network</option></select>
+    </div>
+    <div class="form-row">
+      <label for="node-input-maxConnections"><i class="fa fa-users"></i> Max clients</label>
+      <input type="text" id="node-input-maxConnections" placeholder="1 (as an FX5U MC port). 0 = no limit">
+    </div>
+    <div class="form-row">
+      <label for="node-input-delay"><i class="fa fa-clock-o"></i> Reply delay</label>
+      <input type="text" id="node-input-delay" placeholder="0" style="width:80px !important"> ms
+    </div>
+    <div class="form-row">
+      <label for="node-input-model"><i class="fa fa-id-card-o"></i> CPU model</label>
+      <input type="text" id="node-input-model" placeholder="default for the series (command 0101)">
+    </div>
+    <div class="form-row">
+      <label for="node-input-memory"><i class="fa fa-database"></i> Start memory</label>
+      <input type="text" id="node-input-memory">
+    </div>
+    <div class="form-row mcplc-note">Example: {"X22": true, "D100": 1234, "DREAL200": 1.5, "DSTR300,10": "LINE 1"}</div>
+    <div class="form-row">
+      <label>&nbsp;</label>
+      <label for="node-input-keepMemory" style="width:70%"><input type="checkbox" id="node-input-keepMemory" style="display:inline-block;width:auto;vertical-align:baseline;"> Keep memory across deploys (node context)</label>
+    </div>
+    <div class="form-row">
+      <label for="node-input-stateScope"><i class="fa fa-share-alt"></i> Publish state</label>
+      <select id="node-input-stateScope"><option value="">no</option><option value="flow">to flow context</option><option value="global">to global context</option></select>
+    </div>
+    <div class="form-row mcplc-key">
+      <label for="node-input-stateKey"><i class="fa fa-key"></i> Context key</label>
+      <input type="text" id="node-input-stateKey" placeholder="mcplc">
+    </div>
+    <div class="form-row mcplc-key mcplc-note">Each PLC is stored under its name: flow.get("mcplc").CLP1 = {port, clients, bits, words, ...}</div>
+    <div class="form-row">
+      <label><i class="fa fa-sign-out"></i> Send events</label>
+      <label for="node-input-outWrites" style="width:auto"><input type="checkbox" id="node-input-outWrites" style="width:auto"> writes</label>
+      <label for="node-input-outConnections" style="width:auto;margin-left:8px"><input type="checkbox" id="node-input-outConnections" style="width:auto"> connections</label>
+      <label for="node-input-outErrors" style="width:auto;margin-left:8px"><input type="checkbox" id="node-input-outErrors" style="width:auto"> errors</label>
+      <label for="node-input-outRequests" style="width:auto;margin-left:8px"><input type="checkbox" id="node-input-outRequests" style="width:auto"> every request</label>
+    </div>
+    <div class="form-row">
+      <label><i class="fa fa-eye"></i> Live</label> <a href="#" id="mcplc-refresh">refresh</a>
+      <div id="mcplc-live" class="mcplc-live"></div>
+    </div>
+  </div>
+</script>
+
+<script type="text/html" data-help-name="MC PLC">
+  <p>A simulated Mitsubishi MELSEC PLC. It answers the MC protocol like a real CPU, so the <code>MC Read</code> and
+     <code>MC Write</code> nodes (or any other MC client) can talk to it with no PLC on the bench.</p>
+
+  <h3>Getting started</h3>
+  <ol>
+    <li>Set <b>Simulates</b> to the <code>MC Protocol Connection</code> your MC Read / MC Write nodes use.</li>
+    <li>Tick <b>Simulate</b> in that connection, or send <code>msg.redirect = "simulator"</code> to one of its nodes.</li>
+    <li>Deploy. The MC Read status shows <code>Good → MC PLC name</code>.</li>
+  </ol>
+  <p>The port can stay on <i>auto</i>: the connection finds the simulator by itself.</p>
+
+  <h3>Inputs</h3>
+  <dl class="message-properties">
+    <dt>topic <span class="property-type">string</span></dt>
+    <dd>The command. A device address as topic (e.g. <code>X22</code>) sets that device to <code>msg.payload</code>.</dd>
+    <dt class="optional">plc <span class="property-type">string</span></dt>
+    <dd>When set, only the MC PLC with this name (or id) acts. Lets one wire feed many simulators.</dd>
+  </dl>
+  <table>
+    <tr><th>topic</th><th>payload</th><th>what it does</th></tr>
+    <tr><td><code>set</code></td><td><code>{"X22": true, "D100": 5}</code> or <code>msg.address</code> + value</td><td>writes devices</td></tr>
+    <tr><td><code>get</code></td><td><code>msg.address</code>: <code>"D100"</code> or an array</td><td>replies with the value(s)</td></tr>
+    <tr><td><code>state</code></td><td></td><td>replies with status, clients, counters and memory</td></tr>
+    <tr><td><code>load</code></td><td>memory object</td><td>replaces the whole memory</td></tr>
+    <tr><td><code>clear</code> / <code>reset</code></td><td></td><td>empty memory / back to start memory, faults cleared</td></tr>
+    <tr><td><code>offline</code> / <code>online</code></td><td><code>true</code>/<code>false</code></td><td>drops clients and refuses new ones (PLC switched off)</td></tr>
+    <tr><td><code>mute</code></td><td><code>true</code>/<code>false</code></td><td>accepts requests and never answers (frozen PLC, lost packets)</td></tr>
+    <tr><td><code>delay</code></td><td>ms</td><td>waits before each reply</td></tr>
+    <tr><td><code>error</code></td><td><code>"C051"</code> or <code>{code, address, count}</code>; <code>false</code> clears</td><td>answers with this end code (for all requests, or only those touching <code>address</code>; <code>count</code> times)</td></tr>
+    <tr><td><code>disconnect</code></td><td></td><td>closes the current client connections</td></tr>
+    <tr><td><code>run</code> / <code>stop</code></td><td></td><td>sets the RUN state shown in the status</td></tr>
+  </table>
+
+  <h3>Outputs</h3>
+  <p><code>msg.topic</code> tells what happened; <code>msg.plc</code> is the PLC name.</p>
+  <ul>
+    <li><code>write</code>: a client wrote devices. <code>payload = {address, device, index, unit, values}</code></li>
+    <li><code>connect</code> / <code>disconnect</code> / <code>refused</code>: client connections</li>
+    <li><code>reject</code>: a request got an error end code; <code>bad frame</code>: bytes that are not MC protocol</li>
+    <li><code>runstate</code>: a client sent remote RUN/STOP/PAUSE</li>
+    <li><code>get</code> and <code>state</code> replies keep the incoming message and set <code>payload</code></li>
+  </ul>
+
+  <h3>Addresses</h3>
+  <p>The same syntax as MC Read / MC Write: <code>X22</code>, <code>Y0,32</code>, <code>D100</code>, <code>D100.A</code> (bit 10),
+     <code>DDINT200</code>, <code>DREAL300</code>, <code>DSTR400,10</code>, <code>K4M0</code>, <code>CN200</code> (32-bit counter).
+     X and Y are octal on iQ-F (FX5U) and hexadecimal on Q, L and iQ-R, as in GX Works.</p>
+
+  <h3>What it answers</h3>
+  <p>Frames 1E, 3E and 4E, binary and ASCII, over TCP or UDP, detected on each request.
+     Commands: batch read/write in word and bit units (0401/1401), random read/write (0403/1402), loopback (0619),
+     CPU model (0101) and remote RUN/STOP/PAUSE/latch clear/RESET (1001-1006), in Q/L and iQ-R formats.
+     Other commands get end code C059, as on a real CPU.</p>
+</script>

@@ -1,60 +1,62 @@
 {
-    "name": "node-red-contrib-mcprotocol",
+    "name": "node-red-contrib-mcprotocol-rrs",
     "version": "1.4.0",
-    "description": "Node-RED nodes to read from and write to MITSUBISHI PLCs over Ethernet using MC Protocol (fork with reconnection fixes and octal X/Y for FX5U/iQ-F)",
+    "description": "Read and write Mitsubishi MELSEC PLCs (FX5U, Q, L, iQ-R) over MC protocol / SLMP, switch PLCs at runtime, and simulate them with the MC PLC node. Fork of node-red-contrib-mcprotocol with reconnection fixes and octal X/Y for iQ-F.",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/rodrigodogc/node-red-contrib-mcprotocol.git"
     },
     "keywords": [
         "node-red",
-        "MITSUBISHI",
-        "MC PROTOCOL",
-        "MELSEC",
-        "PLC",
-        "FX5U",
-        "iQ-F",
-        "SLMP"
+        "mitsubishi",
+        "melsec",
+        "mc protocol",
+        "slmp",
+        "plc",
+        "fx5u",
+        "iq-f",
+        "iq-r",
+        "q series",
+        "plc simulator",
+        "industrial"
     ],
     "node-red": {
+        "version": ">=2.0.0",
         "nodes": {
             "mcRead": "nodes/read.js",
             "mcWrite": "nodes/write.js",
-            "mcConnection": "nodes/connection.js"
-        },
-        "version": ">=2.0.0"
+            "mcConnection": "nodes/connection.js",
+            "mcPlc": "nodes/plc.js"
+        }
     },
+    "bin": {
+        "mc-plc-sim": "simulator/cli.js"
+    },
+    "main": "simulator/index.js",
     "scripts": {
-        "test": "node test/testar.js && node test/testar_nos.js"
+        "test": "node test/testar.js && node test/testar_nos.js && node test/testar_simulador.js"
     },
     "files": [
         "nodes/",
         "mcprotocol/",
+        "simulator/",
         "connection_pool.js",
         "examples/",
         "README.md",
-        "CHANGELOG.md"
+        "CHANGELOG.md",
+        "LICENSE"
     ],
     "engines": {
         "node": ">=14"
     },
-    "author": {
-        "name": "Steve-Mcl"
-    },
+    "author": "Rodrigo Silva (https://github.com/rodrigodogc)",
     "contributors": [
-        {
-            "name": "TDI Automação (fork)"
-        }
+        "Steve-Mcl (original node-red-contrib-mcprotocol)",
+        "Dana Moffit (original mcprotocol library)"
     ],
     "license": "MIT",
     "bugs": {
         "url": "https://github.com/rodrigodogc/node-red-contrib-mcprotocol/issues"
     },
-    "homepage": "https://github.com/rodrigodogc/node-red-contrib-mcprotocol#readme",
-    "maintainers": [
-        {
-            "name": "Steve-Mcl",
-            "email": "44235289+Steve-Mcl@users.noreply.github.com"
-        }
-    ]
+    "homepage": "https://github.com/rodrigodogc/node-red-contrib-mcprotocol#readme"
 }

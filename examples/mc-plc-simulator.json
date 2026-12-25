@@ -1,0 +1,348 @@
+[
+  {
+    "id": "ex_tab",
+    "type": "tab",
+    "label": "MC PLC simulator",
+    "disabled": false,
+    "info": ""
+  },
+  {
+    "id": "ex_tab_comment",
+    "type": "comment",
+    "z": "ex_tab",
+    "name": "MC PLC: simulate an FX5U and read/write it with MC Read / MC Write",
+    "info": "1. Deploy. The MC PLC starts on a free port and the connection finds it (Simulate is ticked).\n2. Click the injects: read X0..X27, write D100, switch X22 from the PLC side.\n3. Use the redirect injects to switch the connection between the real PLC and the simulator without a deploy.",
+    "x": 330,
+    "y": 40,
+    "wires": []
+  },
+  {
+    "id": "ex_conn",
+    "type": "MC Protocol Connection",
+    "name": "FX5U line 1",
+    "host": "192.168.0.10",
+    "port": "5001",
+    "protocol": "TCP",
+    "frame": "3E",
+    "plcType": "Q",
+    "ascii": false,
+    "PLCStation": "",
+    "PCStation": "",
+    "PLCModuleNo": "",
+    "network": "",
+    "octalInputOutput": true,
+    "timeout": "1000",
+    "simulate": true
+  },
+  {
+    "id": "ex_plc",
+    "type": "MC PLC",
+    "z": "ex_tab",
+    "name": "FX5U line 1 (sim)",
+    "connection": "ex_conn",
+    "series": "iQ-F",
+    "protocol": "TCP",
+    "port": "",
+    "bind": "local",
+    "maxConnections": 1,
+    "delay": 0,
+    "model": "",
+    "memory": "{\"X22\": true, \"D100\": 1234, \"DSTR200,8\": \"LINE 1\"}",
+    "keepMemory": false,
+    "stateScope": "",
+    "stateKey": "mcplc",
+    "outWrites": true,
+    "outConnections": true,
+    "outErrors": true,
+    "outRequests": false,
+    "x": 560,
+    "y": 320,
+    "wires": [
+      [
+        "ex_dbg_plc"
+      ]
+    ]
+  },
+  {
+    "id": "ex_inj_read",
+    "type": "inject",
+    "name": "read X0..X27 every 2 s",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "2",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "1",
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 180,
+    "y": 100,
+    "wires": [
+      [
+        "ex_read"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_read",
+    "type": "MC Read",
+    "name": "",
+    "topic": "",
+    "connection": "ex_conn",
+    "address": "X0,24",
+    "addressType": "str",
+    "outputFormat": 0,
+    "errorHandling": "msg",
+    "outputs": 1,
+    "x": 430,
+    "y": 100,
+    "wires": [
+      [
+        "ex_dbg_read"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_dbg_read",
+    "type": "debug",
+    "name": "inputs",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 620,
+    "y": 100,
+    "wires": [],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_inj_write",
+    "type": "inject",
+    "name": "write D100 = 4321",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "once": false,
+    "topic": "",
+    "payload": "4321",
+    "payloadType": "num",
+    "x": 180,
+    "y": 160,
+    "wires": [
+      [
+        "ex_write"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_write",
+    "type": "MC Write",
+    "name": "",
+    "topic": "",
+    "connection": "ex_conn",
+    "address": "D100",
+    "addressType": "str",
+    "data": "payload",
+    "dataType": "msg",
+    "errorHandling": "msg",
+    "outputs": 1,
+    "x": 430,
+    "y": 160,
+    "wires": [
+      []
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_inj_on",
+    "type": "inject",
+    "name": "sensor X22 on",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "topic": "X22",
+    "payload": "true",
+    "payloadType": "bool",
+    "x": 160,
+    "y": 280,
+    "wires": [
+      [
+        "ex_plc"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_inj_off",
+    "type": "inject",
+    "name": "sensor X22 off",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "topic": "X22",
+    "payload": "false",
+    "payloadType": "bool",
+    "x": 160,
+    "y": 320,
+    "wires": [
+      [
+        "ex_plc"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_inj_offline",
+    "type": "inject",
+    "name": "switch PLC off",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "topic": "offline",
+    "payload": "true",
+    "payloadType": "bool",
+    "x": 160,
+    "y": 360,
+    "wires": [
+      [
+        "ex_plc"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_inj_online",
+    "type": "inject",
+    "name": "switch PLC on",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "topic": "online",
+    "x": 160,
+    "y": 400,
+    "wires": [
+      [
+        "ex_plc"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_inj_state",
+    "type": "inject",
+    "name": "PLC state",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "topic": "state",
+    "x": 150,
+    "y": 440,
+    "wires": [
+      [
+        "ex_plc"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_dbg_plc",
+    "type": "debug",
+    "name": "MC PLC events",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "x": 790,
+    "y": 320,
+    "wires": [],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_inj_real",
+    "type": "inject",
+    "name": "use the real PLC",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      },
+      {
+        "p": "payload"
+      }
+    ],
+    "topic": "redirect",
+    "payload": "plc",
+    "payloadType": "str",
+    "x": 170,
+    "y": 520,
+    "wires": [
+      [
+        "ex_read"
+      ]
+    ],
+    "z": "ex_tab"
+  },
+  {
+    "id": "ex_inj_sim",
+    "type": "inject",
+    "name": "use the simulator",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      },
+      {
+        "p": "payload"
+      }
+    ],
+    "topic": "redirect",
+    "payload": "simulator",
+    "payloadType": "str",
+    "x": 170,
+    "y": 560,
+    "wires": [
+      [
+        "ex_read"
+      ]
+    ],
+    "z": "ex_tab"
+  }
+]

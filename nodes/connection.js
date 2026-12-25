@@ -54,6 +54,8 @@ module.exports = function(RED) {
     this.options.octalInputOutput = config.octalInputOutput
       ? config.octalInputOutput
       : false;
+    // Simulate: the MC Read / MC Write nodes of this connection talk to the MC PLC node that simulates it
+    this.simulate = config.simulate === true;
   }
   RED.nodes.registerType("MC Protocol Connection", mcConnection);
 };

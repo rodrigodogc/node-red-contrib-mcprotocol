@@ -1,24 +1,59 @@
 # Changelog
 
-## 1.4.0 (fork TDI)
+## 1.4.0
 
-- `msg.redirect`: aponta a conexão para outro host/porta sem deploy, por exemplo um simulador de CLP. Vazio volta ao configurado. Vale para todos os nós da conexão e dura até o próximo deploy ou reinício. Pode ir junto com a leitura periódica: se o destino mudou, a mensagem só reconecta; se é o mesmo, lê normalmente. `msg.topic = "redirect"` (destino em `msg.payload`) só troca o destino.
-- O status dos nós e o log do pool mostram o destino quando a conexão está redirecionada.
-- O pool guarda uma cópia própria das opções da conexão.
-- Testes do redirect no driver (12) e nos nós (11).
+This is the first release under the name `node-red-contrib-mcprotocol-rrs`. The node types are unchanged, so it replaces `node-red-contrib-mcprotocol`. Uninstall that one first.
 
-## 1.3.0 (fork TDI)
+### New
 
-- Reconexão automática ligada por padrão (o teste de `autoConnect` comparava com o texto `"undefined"` e ela nunca ligava).
-- `parallelJobsNow` zerado na limpeza da conexão: uma queda com leitura em andamento não trava mais as leituras seguintes.
-- `reinitialize` mantém a entrada do pool, os nós e os ouvintes; não abre uma segunda conexão.
-- Deploy: o socket antigo é liberado na hora, eventos de conexões descartadas são ignorados e há no máximo uma reconexão agendada por vez.
-- `Octal Input/Output` passa a valer para X e Y (FX5U / iQ-F), com validação dos dígitos 0–7 e chaves JSON em octal.
-- `MC Read` / `MC Write` fecham pelo evento `close` do Node-RED, cancelam o temporizador de timeout e removem seus ouvintes da conexão.
-- Removido o `console.error` por nó a cada tentativa de reconexão.
-- O temporizador da fila não se acumula a cada reconexão.
-- Testes automatizados com simulador de FX5U (`npm test`).
+- **MC PLC** node, a simulated MELSEC PLC:
+  - frames 1E, 3E and 4E, binary and ASCII, over TCP or UDP;
+  - batch, random, loopback, CPU model and remote RUN/STOP commands, in Q/L and iQ-R formats;
+  - device memory with the same address syntax as MC Read and MC Write;
+  - simulated faults: offline, no reply, delay, forced end codes and a client limit;
+  - events when clients write or connect;
+  - state in flow or global context, and memory kept across deploys.
+- **Simulate** option in MC Protocol Connection. Its nodes talk to the MC PLC that simulates it, which they find on their own, even on an auto port.
+- `msg.redirect` switches a connection without a deploy. The targets are `"simulator"`, `"mcplc:NAME"`, `"plc"`, `"host:port"` or `{host, port}`, and `null` to go back to the configured one. It can go with every periodic read, because it only reconnects when the target changes. `msg.topic = "redirect"` switches without reading.
+- Node status and the pool log show the current target, for example `Good → MC PLC CLP14`.
+- The `mc-plc-sim` command and a JavaScript API (`MCPLCServer`) run simulated PLCs outside Node-RED.
+- New node colors: MC Read is green, MC Write orange and MC PLC lavender.
 
-## 1.2.0 e anteriores
+### Fixed
 
-Ver o repositório original: https://github.com/Steve-Mcl/node-red-contrib-mcprotocol
+- A PLC reply with an error end code was thrown away. The request waited for the timeout and reset the connection. It now ends at once, with bad quality and `endCode`.
+- ASCII writes of word types (INT, DINT, REAL...) went out with their bytes swapped.
+- ASCII string reads didn't stop at the first NUL.
+- Loop counters and other variables leaked as globals that every connection shared.
+- `dropConnection()` threw on a connection that had never opened.
+- One address path looked up the device table through an undefined `self`.
+- Typos in the help texts, such as "DF1 Connection" and "MC Read and MC Read".
+
+### Tests
+
+- The new `test/testar_simulador.js` has 100 checks. It covers:
+  - protocol frames built by hand from the manual;
+  - every data type through the driver, in 8 combinations of frame, code and transport;
+  - simulated faults;
+  - Simulate and redirect;
+  - the MC PLC node.
+- The PLC simulator used by the tests now runs on the MC PLC core.
+
+## 1.3.0
+
+- Auto reconnect is on by default. The `autoConnect` test compared against the text `"undefined"`, so it never turned on.
+- The internal counter `parallelJobsNow` is cleared on connection cleanup, so a drop during a read no longer blocks later reads.
+- `reinitialize` keeps the pool entry, the nodes and their listeners, and doesn't open a second connection.
+- On deploy:
+  - the old socket is freed at once;
+  - events from discarded connections are ignored;
+  - at most one reconnect is scheduled at a time.
+- `Octal Input/Output` now applies to X and Y (FX5U / iQ-F). Only digits 0–7 are accepted, and JSON keys come out in octal.
+- MC Read and MC Write close through Node-RED's `close` event. They cancel their timeout timer and remove their listeners.
+- Nodes no longer print a `console.error` on every reconnect attempt.
+- The queue timer no longer piles up on every reconnect.
+- `npm test` runs automated tests against an FX5U simulator.
+
+## 1.2.0 and earlier
+
+See the original repository: https://github.com/Steve-Mcl/node-red-contrib-mcprotocol

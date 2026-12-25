@@ -46,7 +46,7 @@ SOFTWARE.
   }
   RED.nodes.registerType('MC Write', {
     category: 'MITSUBISHI',
-    color: '#0090d4',
+    color: '#F2A766',
     defaults: {
       name: { value: "" },
       topic: { value: "" },
@@ -122,21 +122,30 @@ SOFTWARE.
 </script>
 
 <script type="text/html" data-help-name="MC Write">
-  <p>Write data to an MITSUBISHI PLC using mcprotocol protocol</p>
+  <p>Write data to a Mitsubishi PLC using MC Protocol</p>
   <h3>Inputs</h3>
   <dl class="message-properties">
-    <dt class="required">Connection<span class="property-type">DF1 Connection</span></dt>
+    <dt class="required">Connection<span class="property-type">MC Protocol Connection</span></dt>
     <dd>The PLC connection</dd>
     <dt class="required">Address<span class="property-type">number | string | payload</span></dt>
     <dd>PLC Memory Address</dd>
     <dt class="required">Data<span class="property-type">Array&lt;number&gt; | number | string | payload </span></dt>
     <dd>Data to be written to PLC starting at specified address.</dd>
-    <p><i>INFO: To open / close the MC Protocol connection, send boolean <code>true</code> in <code>msg.connect</code> , <code>msg.disconnect</code> or <code>msg.reinitialize</code>.  Alternatively, send string <code>connect</code>, <code>disconnect</code> or <code>reinitialize</code> in <code>msg.topic</code> to the any mc read / mc write node.</i></p>
-    <p><i>REDIRECT (1.4.0): to point the connection to another host/port without a deploy (e.g. a PLC simulator), send
-    <code>msg.redirect = {host: "127.0.0.1", port: 5114}</code> (or the string <code>"127.0.0.1:5114"</code>), or <code>msg.topic = "redirect"</code>
-    with the target in <code>msg.payload</code>. An empty value (<code>null</code>, <code>""</code>, <code>{}</code>) goes back to the configured host/port.
-    It applies to every node that uses the same connection and lasts until the next deploy or restart. <code>msg.redirect</code> may travel with a normal read/write message: if the target changed, that message only reconnects (no read/write, no output); if it is already the target, the message is processed normally. <code>msg.topic = "redirect"</code> only changes the target.
-    While redirected, the node status shows the target, e.g. <code>Good → 127.0.0.1:5114</code>.</i></p>
+    <p><i>INFO: To open / close the MC Protocol connection, send boolean <code>true</code> in <code>msg.connect</code> , <code>msg.disconnect</code> or <code>msg.reinitialize</code>.  Alternatively, send string <code>connect</code>, <code>disconnect</code> or <code>reinitialize</code> in <code>msg.topic</code> to any MC Read / MC Write node.</i></p>
+    <h3>Redirect (switch PLC without a deploy)</h3>
+    <p>Send <code>msg.redirect</code> to point the whole connection (every node that uses it) somewhere else:</p>
+    <ul>
+      <li><code>"simulator"</code>: the <code>MC PLC</code> node that simulates this connection</li>
+      <li><code>"mcplc:NAME"</code>: an <code>MC PLC</code> node by name</li>
+      <li><code>"plc"</code>: the real PLC (Host/Port of the connection), even when <i>Simulate</i> is ticked</li>
+      <li><code>"192.168.0.10:5001"</code> or <code>{host, port}</code>: any address</li>
+      <li><code>null</code> or <code>""</code>: back to what the connection is configured for</li>
+    </ul>
+    <p><code>msg.redirect</code> can ride along with normal reads and writes. If the target changed, that message only
+       reconnects (no read/write, no output); if it is already the target, the message goes through as usual. So a
+       periodic inject can always carry it. <code>msg.topic = "redirect"</code> with the target in <code>msg.payload</code>
+       only switches. The switch lasts until the next deploy or restart, and the status shows the target, e.g.
+       <code>Good → MC PLC CLP14</code>.</p>
   </dl>
   <h3>Outputs</h3>
   <dl class="message-properties">

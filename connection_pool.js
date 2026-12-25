@@ -23,6 +23,7 @@ SOFTWARE.
 */
 
 var util = require("util");
+var registry = require("./simulator/registry.js");
 
 var pool = {};
 var RECONECTAR_MS = 1000; // espera entre tentativas de reconexão automática
@@ -49,6 +50,14 @@ module.exports = {
         util.log(`[mcprotocol] adding new connection to pool ~ ${id}`);
 
         var configurado = { host: host, port: port }; // destino da configuração; o redirect pode trocar o atual
+        var connectionId = options.connectionId || null;
+        // Simulador como destino: {connectionId} = o MC PLC que simula esta conexão; {name} = um MC PLC pelo nome.
+        // O host/porta reais dele vêm do registro a cada tentativa de conexão (a porta pode ser automática).
+        var simConfigurado = options.simulate && connectionId ? { connectionId: connectionId } : null;
+        var simAlvo = simConfigurado;
+        var simAvisado = false;   // "MC PLC não está rodando" vai para o log uma vez, não a cada segundo
+        delete options.simulate;
+        delete options.connectionId;
         var mcp = null;           // conexão atual; trocada só em reinitialize()
         var connecting = false;
         var connectingSince = 0;
@@ -58,8 +67,44 @@ module.exports = {
         // id do pool e, se redirecionada, o destino atual (para o log não dizer um endereço e conectar em outro)
         function rotulo() {
           var outro = String(options.host) !== String(configurado.host) || Number(options.port) !== Number(configurado.port);
-          return outro ? `${id} -> ${options.host}:${options.port}` : id;
+          var sim = simAlvo ? " (MC PLC " + (simAlvo.name || "of this connection") + ")" : "";
+          return outro || sim ? `${id} -> ${options.host}:${options.port}${sim}` : id;
         }
+
+        // Atualiza host/porta a partir do simulador escolhido. false = o MC PLC ainda não está escutando.
+        function resolverSimulador() {
+          if (!simAlvo) return true;
+          var e = registry.find(simAlvo);
+          if (!e || !e.port) return false;
+          options.host = e.host === "0.0.0.0" || e.host === "::" ? "127.0.0.1" : e.host;
+          options.port = e.port;
+          if (e.protocol) options.protocol = e.protocol;
+          return true;
+        }
+        function iniciar() {
+          if (!resolverSimulador()) {
+            if (!simAvisado) util.log(`[mcprotocol] waiting for MC PLC ${simAlvo.name || "that simulates this connection"} ~ ${id}`);
+            simAvisado = true;
+            obj.waiting = true;
+            connecting = false;
+            // a conexão espera o simulador subir (o evento "up" do registro reconecta na hora)
+            if (mcp) setImmediate(function() { if (mcp) mcp.emit("error", new Error("MC PLC not running")); });
+            return;
+          }
+          simAvisado = false;
+          obj.waiting = false;
+          connecting = true;
+          connectingSince = Date.now();
+          mcp.initiateConnection(options);
+        }
+        // Um MC PLC subiu (deploy, porta nova): se é o destino desta conexão, aponta para ele e reconecta.
+        function aoSubirSimulador(e) {
+          if (!mcp || !simAlvo || !registry.matches(simAlvo, e)) return;
+          var antes = options.host + ":" + options.port;
+          resolverSimulador();
+          if (antes !== options.host + ":" + options.port || !mcp.isConnected()) obj.reinitialize();
+        }
+        registry.on("up", aoSubirSimulador);
 
         function agendarReconexao(origem) {
           if (!options.autoConnect || options.preventAutoReconnect || reconnectTimer) return;
@@ -88,7 +133,7 @@ module.exports = {
           // antiga podia reconectar sozinha e ocupar a única vaga MC do CLP.
           m.on("error", function(e) {
             if (m !== mcp) return;
-            util.log(`[mcprotocol] error ~ ${rotulo()}: ${e}`);
+            if (!(simAlvo && String(e).indexOf("MC PLC not running") >= 0)) util.log(`[mcprotocol] error ~ ${rotulo()}: ${e}`);
             connecting = false;
             agendarReconexao("error");
           });
@@ -120,6 +165,7 @@ module.exports = {
             options.autoConnect = b == true;
           },
           _instances: 0,
+          waiting: false,   // true enquanto o destino é um MC PLC que ainda não está escutando
           write: function(addr, data, callback) {
             if (!mcp || !mcp.isConnected()) {
               throw new Error("Not connected!");
@@ -155,11 +201,7 @@ module.exports = {
             options.preventAutoReconnect = false;
             // uma tentativa que não respondeu em 15 s não bloqueia as próximas
             if (connecting && Date.now() - connectingSince > 15000) connecting = false;
-            if (mcp && !mcp.isConnected() && !connecting) {
-              connecting = true;
-              connectingSince = Date.now();
-              mcp.initiateConnection(options);
-            }
+            if (mcp && !mcp.isConnected() && !connecting) iniciar();
           },
           disconnect: function() {
             this._instances -= 1;
@@ -173,6 +215,7 @@ module.exports = {
               mcp = null;
               connecting = false;
               if (antiga) antiga.dropConnection();
+              registry.off("up", aoSubirSimulador);
               util.log(`[mcprotocol] deleting connection from pool ~ ${id}`);
               if (pool[id] === obj) delete pool[id];
             }
@@ -192,40 +235,79 @@ module.exports = {
           },
           // Para onde a conexão aponta agora. redirected = true quando difere do host/porta da configuração.
           getDestination: function() {
+            var mesmoSim = JSON.stringify(simAlvo) === JSON.stringify(simConfigurado);
             return {
               host: options.host,
               port: Number(options.port),
-              redirected: String(options.host) !== String(configurado.host) || Number(options.port) !== Number(configurado.port),
-              configured: { host: configurado.host, port: Number(configurado.port) }
+              simulator: simAlvo ? (simAlvo.name || (registry.find(simAlvo) || {}).name || "MC PLC") : null,
+              redirected: !mesmoSim || (!simAlvo && (String(options.host) !== String(configurado.host) || Number(options.port) !== Number(configurado.port))),
+              configured: simConfigurado ? { simulator: true } : { host: configurado.host, port: Number(configurado.port) }
             };
+          },
+          // Aceita tudo que msg.redirect aceita:
+          //   null / "" / {}            -> volta ao destino da configuração
+          //   "simulator" | "sim"       -> o MC PLC que simula esta conexão
+          //   "mcplc:NOME" | {mcplc}    -> um MC PLC pelo nome
+          //   "plc" | "real"            -> o host/porta da configuração, mesmo com "simulate" ligado
+          //   "host:porta" | {host, port}
+          redirectTo: function(alvo) {
+            if (alvo === undefined || alvo === null) return obj.redirect(null);
+            if (typeof alvo === "string") {
+              var t = alvo.trim();
+              var tl = t.toLowerCase();
+              if (t === "") return obj.redirect(null);
+              if (tl === "simulator" || tl === "sim") return obj.redirect({ simulator: true });
+              if (tl === "plc" || tl === "real") return obj.redirect({ real: true });
+              if (tl.indexOf("mcplc:") === 0) return obj.redirect({ mcplc: t.slice(6).trim() });
+              var i = t.lastIndexOf(":");
+              return i > 0 ? obj.redirect(t.slice(0, i), t.slice(i + 1)) : obj.redirect(t);
+            }
+            if (typeof alvo === "object") {
+              if (alvo.simulator || alvo.mcplc || alvo.real) return obj.redirect(alvo);
+              if (alvo.host === undefined || alvo.host === null || alvo.host === "") return obj.redirect(null);
+              return obj.redirect(alvo.host, alvo.port);
+            }
+            throw new Error("redirect: unsupported target " + JSON.stringify(alvo));
           },
           // Aponta a conexão para outro host/porta sem deploy (ex.: um simulador de CLP) e reconecta.
           // Sem host (null, {} ou ""), volta para o destino da configuração. Vale para todos os nós desta
           // conexão e dura até o próximo deploy ou reinício do Node-RED.
           redirect: function(novoHost, novaPorta) {
-            var alvo;
-            if (novoHost === undefined || novoHost === null || String(novoHost).trim() === "") {
-              alvo = { host: configurado.host, port: Number(configurado.port) };
+            var alvo, novoSim = null;
+            if (novoHost && typeof novoHost === "object") {
+              if (novoHost.simulator) {
+                if (!connectionId) throw new Error("redirect: 'simulator' needs a node with an MC Protocol Connection");
+                novoSim = { connectionId: connectionId };
+              } else if (novoHost.mcplc) novoSim = { name: String(novoHost.mcplc) };
+              if (novoSim) {
+                var e = registry.find(novoSim);
+                if (!e && novoSim.name) throw new Error("redirect: no MC PLC named '" + novoSim.name + "' is running");
+                alvo = e ? { host: e.host, port: e.port } : { host: options.host, port: Number(options.port) };
+              } else alvo = { host: configurado.host, port: Number(configurado.port) };   // {real: true}
+            } else if (novoHost === undefined || novoHost === null || String(novoHost).trim() === "") {
+              novoSim = simConfigurado;
+              var c = novoSim ? registry.find(novoSim) : null;
+              alvo = novoSim ? (c ? { host: c.host, port: c.port } : { host: options.host, port: Number(options.port) }) : { host: configurado.host, port: Number(configurado.port) };
             } else {
               var p = novaPorta === undefined || novaPorta === null || novaPorta === "" ? Number(configurado.port) : Number(novaPorta);
               if (!Number.isInteger(p) || p < 1 || p > 65535) throw new Error("redirect: invalid port '" + novaPorta + "'");
               alvo = { host: String(novoHost).trim(), port: p };
             }
-            if (String(alvo.host) === String(options.host) && alvo.port === Number(options.port)) {
+            var mesmoSim = JSON.stringify(novoSim) === JSON.stringify(simAlvo);
+            if (mesmoSim && String(alvo.host) === String(options.host) && Number(alvo.port) === Number(options.port)) {
               return Object.assign(obj.getDestination(), { changed: false }); // já aponta para lá: não reconecta
             }
-            util.log(`[mcprotocol] redirect ~ ${id} -> ${alvo.host}:${alvo.port}`);
+            simAlvo = novoSim;
             options.host = alvo.host;
-            options.port = alvo.port;
+            options.port = Number(alvo.port);
+            util.log(`[mcprotocol] redirect ~ ${rotulo()}`);
             obj.reinitialize();
             return Object.assign(obj.getDestination(), { changed: true });
           }
         };
 
         mcp = novaConexao();
-        connecting = true;
-        connectingSince = Date.now();
-        mcp.initiateConnection(options);
+        iniciar();
         return obj;
       })();
     }

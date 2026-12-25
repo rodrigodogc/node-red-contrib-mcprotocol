@@ -52,6 +52,8 @@ module.exports = function(RED) {
       node.status({ fill: "yellow", shape: "ring", text: "initialising" });
       var options = Object.assign({}, node.connectionConfig.options);
       options.logLevel = this.logLevel;
+      options.connectionId = config.connection;            // o MC PLC que simula esta conexão é achado por este id
+      options.simulate = node.connectionConfig.simulate === true;
       this.connection = connection_pool.get(
         this.connectionConfig.port,
         this.connectionConfig.host,
@@ -63,7 +65,9 @@ module.exports = function(RED) {
       // Status com o destino quando a conexão foi redirecionada (msg.redirect), ex.: "Good → 127.0.0.1:5114"
       var comDestino = function(t) {
         var d = node.connection.getDestination ? node.connection.getDestination() : null;
-        return d && d.redirected ? t + " → " + d.host + ":" + d.port : t;
+        if (!d) return t;
+        if (d.simulator) return t + " → MC PLC " + d.simulator;
+        return d.redirected ? t + " → " + d.host + ":" + d.port : t;
       };
       node.mcListeners = [];
       var ouvir = function(ev, fn) {
@@ -72,7 +76,7 @@ module.exports = function(RED) {
       };
       ouvir("error", function(error) {
         // o pool já registra o erro no log (uma vez por conexão, não uma vez por nó)
-        node.status({ fill: "red", shape: "ring", text: "error" });
+        node.status(node.connection.waiting ? { fill: "yellow", shape: "ring", text: "waiting for MC PLC" } : { fill: "red", shape: "ring", text: "error" });
       });
       ouvir("open", function(error) {
         node.status({ fill: "green", shape: "dot", text: comDestino("connected") });
@@ -141,14 +145,11 @@ module.exports = function(RED) {
       // Aponta a conexão (e todos os nós dela) para outro host/porta sem deploy, ex. um simulador de CLP.
       // Devolve false quando o destino já era esse (nada mudou); true quando reconectou ou deu erro.
       function aplicarRedirect(alvo, msg) {
-        if (typeof alvo === "string" && alvo.trim() !== "") {
-          var partes = alvo.trim().split(":");
-          alvo = { host: partes[0], port: partes[1] };
-        }
         try {
-          var d = alvo && typeof alvo === "object" ? node.connection.redirect(alvo.host, alvo.port) : node.connection.redirect(null);
+          var d = node.connection.redirectTo(alvo);
           if (!d.changed) return false;
-          node.status({ fill: "yellow", shape: "ring", text: "redirect → " + d.host + ":" + d.port + (d.redirected ? "" : " (configured)") });
+          var para = d.simulator ? "MC PLC " + d.simulator : d.host + ":" + d.port;
+          node.status({ fill: "yellow", shape: "ring", text: "redirect → " + para + (d.redirected ? "" : " (configured)") });
           return true;
         } catch (e) {
           node.status({ fill: "red", shape: "ring", text: "redirect error" });
