@@ -69,8 +69,15 @@ module.exports = function(RED) {
 
     const loadInitial = () => { try { sim.memory.clear(); sim.load(initial, "initial"); } catch (e) { node.error("Initial memory: " + e.message); } };
     loadInitial();
+    // Memory kept in node context. With a persistent store (e.g. localfilesystem) it also survives a Node-RED
+    // restart, like the memory of a real PLC.
+    const store = config.memoryStore || undefined;
+    const saveMemory = () => {
+      try { node.context().set("memory", sim.snapshot(), store); } catch (e) { node.warn("Could not save memory: " + e.message); }
+    };
     if (config.keepMemory) {
-      const saved = node.context().get("memory");
+      let saved = null;
+      try { saved = node.context().get("memory", store); } catch (e) { node.warn("Could not read memory from context store '" + store + "': " + e.message); }
       if (saved) { try { sim.memory.clear(); sim.load(saved, "restore"); } catch (e) { node.warn("Could not restore memory: " + e.message); } }
     }
 
@@ -95,7 +102,7 @@ module.exports = function(RED) {
         all[node.plcName] = snap;
         ctx.set(stateKey, all);
       }
-      if (config.keepMemory) node.context().set("memory", sim.snapshot());
+      if (config.keepMemory) saveMemory();
     }
     const later = () => { dirty = true; if (!timer) timer = setTimeout(() => { timer = null; publish(); }, 100); };
     const tick = setInterval(() => { if (dirty || scope) publish(); }, 1000);
@@ -189,7 +196,7 @@ module.exports = function(RED) {
     node.on("close", function(removed, finished) {
       clearInterval(tick);
       clearTimeout(timer);
-      if (config.keepMemory) node.context().set("memory", sim.snapshot());
+      if (config.keepMemory) saveMemory();
       if (scope) {
         const ctx = node.context()[scope];
         const all = Object.assign({}, ctx.get(stateKey) || {});

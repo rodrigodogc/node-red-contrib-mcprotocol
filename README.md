@@ -153,7 +153,7 @@ With `msg.plc` set to a PLC name, only that MC PLC acts, so one wire can feed ma
 - `bad frame`: bytes that are not MC protocol
 - `runstate`: a client sent remote RUN, STOP or PAUSE
 
-The node can also publish its state to flow or global context: `flow.get("mcplc").CLP1` holds the port, clients, bits and words. It can keep its memory across deploys, and the edit dialog shows it live.
+The node can also publish its state to flow or global context: `flow.get("mcplc").CLP1` holds the port, clients, bits and words. It can keep its memory across deploys, and across Node-RED restarts if you pick a file-based context store. The edit dialog shows the memory live.
 
 ### What it answers
 

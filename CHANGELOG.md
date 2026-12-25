@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1
+
+- MC PLC: new **Context store** option for "Keep memory". With a file-based store (localfilesystem), the simulated memory also survives a Node-RED restart, like a real PLC.
+- A connection with **Simulate** on gets its own pool. Before, simulated connections with the same host and port shared one pool and all read the same MC PLC.
+- `test/testar_simulador.js` now has 102 checks.
+
 ## 1.4.0
 
 This is the first release under the name `node-red-contrib-mcprotocol-rrs`. The node types are unchanged, so it replaces `node-red-contrib-mcprotocol`. Uninstall that one first.

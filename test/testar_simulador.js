@@ -275,6 +275,17 @@ const asc = text => Buffer.from(text, "ascii");
         r = await readUntil(c2, "D1", 4000);
         check('redirect "" goes back to the real PLC', r.value === 1, r);
         c2.disconnect();
+        // two simulated connections with the same host:port (e.g. a test flow) must not share one pool
+        const sa = new MCPLCServer({ name: "SA", series: "Q" }), sb = new MCPLCServer({ name: "SB", series: "Q" });
+        const [pa, pb] = [await sa.start(), await sb.start()]; sa.set("D1", 10); sb.set("D1", 20);
+        registry.up({ id: "na", name: "SA", connectionId: "ca", host: "127.0.0.1", port: pa, protocol: "TCP" });
+        registry.up({ id: "nb", name: "SB", connectionId: "cb", host: "127.0.0.1", port: pb, protocol: "TCP" });
+        const poolB = freshPool();
+        const ca = poolB.get(9999, "same.invalid", OPT({ connectionId: "ca", simulate: true }));
+        const cb = poolB.get(9999, "same.invalid", OPT({ connectionId: "cb", simulate: true }));
+        const [ra, rb] = [await readUntil(ca, "D1", 4000), await readUntil(cb, "D1", 4000)];
+        check("simulated connections with the same host:port each read their own MC PLC", ca !== cb && ra.value === 10 && rb.value === 20, [ra, rb]);
+        ca.disconnect(); cb.disconnect(); registry.down("na"); registry.down("nb"); await Promise.all([sa.stop(), sb.stop()]);
         for (const id of ["n1b", "n2"]) registry.down(id);
         await Promise.all([real.stop(), sim2.stop(), other.stop()]);
     }
@@ -283,7 +294,9 @@ const asc = text => Buffer.from(text, "ascii");
     section("MC PLC node");
     {
         const ctx = { flow: new Map(), global: new Map(), node: new Map() };
-        const store = m => ({ get: k => m.get(k), set: (k, v) => m.set(k, v) });
+        // each context store is its own map ("file" stands in for a persistent localfilesystem store)
+        const stores = {};
+        const store = m => ({ get: (k, st) => (st ? (stores[st] = stores[st] || new Map()) : m).get(k), set: (k, v, st) => (st ? (stores[st] = stores[st] || new Map()) : m).set(k, v) });
         const types = {}, nodes = {};
         const RED = {
             settings: { logging: { console: { level: "error" } } },
@@ -362,6 +375,12 @@ const asc = text => Buffer.from(text, "ascii");
         await wait(200); await input(k1, { topic: "set", payload: { D5: 55 } }); await close(k1);
         const k2 = make("MC PLC", { id: "k1", name: "KEEP", series: "Q", protocol: "TCP", port: "", keepMemory: true, memory: "{}" });
         check("keep memory: a redeployed node starts with the old memory", k2.sim.get("D5") === 55, k2.sim.get("D5"));
+        const f1 = make("MC PLC", { id: "f1", name: "FILE", series: "Q", protocol: "TCP", port: "", keepMemory: true, memoryStore: "file", memory: "{}" });
+        await wait(200); await input(f1, { topic: "set", payload: { D7: 77 } }); await wait(300); await close(f1);
+        const saved = stores.file && stores.file.get("memory");
+        const f2 = make("MC PLC", { id: "f1", name: "FILE", series: "Q", protocol: "TCP", port: "", keepMemory: true, memoryStore: "file", memory: "{}" });
+        check("keep memory in a chosen context store (survives a restart with a file store)", saved && saved.words.D7 === 77 && f2.sim.get("D7") === 77, saved);
+        await wait(200); await close(f2);
         await wait(200);
         const busy = make("MC PLC", { id: "b1", name: "BUSY", series: "Q", protocol: "TCP", port: String(k2.sim.port) });
         await wait(300);

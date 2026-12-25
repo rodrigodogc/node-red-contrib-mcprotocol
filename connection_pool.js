@@ -31,7 +31,11 @@ var RECONECTAR_MS = 1000; // espera entre tentativas de reconexão automática
 module.exports = {
   get: function(port, host, opts) {
     var mcprotocol = require("./mcprotocol/mcprotocol.js");
-    var id = `mcprotocol: {host:'${host || ""}', port: ${port || "''"}}`;
+    // Conexões reais com o mesmo host:porta dividem o pool (o FX5U aceita uma conexão MC por porta). Uma conexão em
+    // "Simulate" tem pool próprio, pela conexão: o destino dela é o MC PLC que a simula, não o host:porta configurado.
+    var id = opts && opts.simulate && opts.connectionId
+      ? `mcprotocol: {simulated connection: '${opts.connectionId}'}`
+      : `mcprotocol: {host:'${host || ""}', port: ${port || "''"}}`;
 
     if (!pool[id]) {
       pool[id] = (function() {

@@ -47,6 +47,7 @@ SOFTWARE.
       model: { value: "" },
       memory: { value: "{}" },
       keepMemory: { value: false },
+      memoryStore: { value: "" },
       stateScope: { value: "" },
       stateKey: { value: "mcplc" },
       outWrites: { value: true },
@@ -79,6 +80,12 @@ SOFTWARE.
       }
       $("#node-input-connection").on("change", fromConnection);
       fromConnection();
+      var stores = (RED.settings.context && RED.settings.context.stores) || [];
+      var sel = $("#node-input-memoryStore");
+      sel.append($("<option>").val("").text("default store"));
+      stores.forEach(function (s) { if (s !== "default") sel.append($("<option>").val(s).text(s)); });
+      sel.val(node.memoryStore || "");
+      $("#node-input-keepMemory").on("change", function () { $(".mcplc-store").toggle(this.checked); }).trigger("change");
       $("#node-input-stateScope").on("change", function () { $(".mcplc-key").toggle(!!$(this).val()); }).trigger("change");
 
       $("#mcplc-refresh").on("click", function (e) { e.preventDefault(); live(); });
@@ -158,6 +165,11 @@ SOFTWARE.
       <label>&nbsp;</label>
       <label for="node-input-keepMemory" style="width:70%"><input type="checkbox" id="node-input-keepMemory" style="display:inline-block;width:auto;vertical-align:baseline;"> Keep memory across deploys (node context)</label>
     </div>
+    <div class="form-row mcplc-store">
+      <label for="node-input-memoryStore"><i class="fa fa-hdd-o"></i> Context store</label>
+      <select id="node-input-memoryStore"></select>
+    </div>
+    <div class="form-row mcplc-store mcplc-note">Pick a file-based store (localfilesystem) to keep the memory through a Node-RED restart too, like a real PLC.</div>
     <div class="form-row">
       <label for="node-input-stateScope"><i class="fa fa-share-alt"></i> Publish state</label>
       <select id="node-input-stateScope"><option value="">no</option><option value="flow">to flow context</option><option value="global">to global context</option></select>

@@ -1,6 +1,6 @@
 {
     "name": "node-red-contrib-mcprotocol-rrs",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "description": "Read and write Mitsubishi MELSEC PLCs (FX5U, Q, L, iQ-R) over MC protocol / SLMP, switch PLCs at runtime, and simulate them with the MC PLC node. Fork of node-red-contrib-mcprotocol with reconnection fixes and octal X/Y for iQ-F.",
     "repository": {
         "type": "git",
