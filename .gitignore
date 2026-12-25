@@ -66,3 +66,6 @@ typings/
 dev*
 
 package-lock.json
+
+# notas locais de publicação (não vão para o repositório)
+PUBLICAR.md
