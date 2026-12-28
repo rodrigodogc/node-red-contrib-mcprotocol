@@ -24,13 +24,14 @@ SOFTWARE.
 
 // "MC PLC": a simulated MELSEC PLC inside Node-RED. It listens like a real CPU (MC protocol 1E/3E/4E,
 // binary/ASCII, TCP/UDP), keeps its own device memory and is driven by messages. When it simulates an
-// "MC Protocol Connection", the MC Read / MC Write nodes of that connection can be pointed at it with the
-// connection's "Simulate" option or with msg.redirect = "simulator", with no host or port to type.
+// "MC Protocol Connection", that connection can be switched between the real PLC and this node at runtime:
+// with the button of this node in the editor, with msg.topic "target", or from the connection itself.
 module.exports = function(RED) {
   "use strict";
   const { MCPLCServer } = require("../simulator/server.js");
   const { parseAddress, SERIES } = require("../simulator/memory.js");
   const registry = require("../simulator/registry.js");
+  const pool = require("../connection_pool.js");
   const nodes = new Map();   // id -> node, for the editor's live view
 
   function seriesOf(conn) {
@@ -83,19 +84,29 @@ module.exports = function(RED) {
 
     // ---- status and context mirror (throttled: a busy client must not flood the editor)
     let timer = null, dirty = false;
+    // Is the connection this node simulates pointed at it right now? null = no MC Read / MC Write uses it yet.
+    function inUse() {
+      if (!config.connection) return null;
+      const c = pool.byConnection(config.connection);
+      if (!c) return null;
+      const d = c.getDestination();
+      return d.target === "simulator" && d.simulator === node.plcName;
+    }
     function status() {
       if (!sim.listening) return node.status({ fill: "red", shape: "ring", text: "stopped" });
+      const use = inUse();
+      const role = use === true ? "ACTIVE · " : use === false ? "STANDBY · " : "";
       const where = (host === "0.0.0.0" ? "*" : host) + ":" + sim.port + (protocol === "UDP" ? "/udp" : "");
-      if (sim.offline) return node.status({ fill: "grey", shape: "ring", text: "offline · " + where });
+      if (sim.offline) return node.status({ fill: "grey", shape: "ring", text: role + "offline · " + where });
       const n = sim.clients.size;
       const extra = [sim.mute ? "no reply" : "", sim.forcedError ? "error 0x" + sim.forcedError.code.toString(16).toUpperCase() : "", sim.delay ? sim.delay + " ms" : "", sim.runState !== "RUN" ? sim.runState : ""].filter(Boolean).join(" · ");
-      const text = where + " · " + (protocol === "UDP" ? "udp" : n + (n === 1 ? " client" : " clients")) + (extra ? " · " + extra : "");
-      node.status({ fill: sim.mute || sim.forcedError ? "yellow" : "green", shape: n || protocol === "UDP" ? "dot" : "ring", text });
+      const text = role + where + " · " + (protocol === "UDP" ? "udp" : n + (n === 1 ? " client" : " clients")) + (extra ? " · " + extra : "");
+      node.status({ fill: sim.mute || sim.forcedError ? "yellow" : use === false ? "grey" : "blue", shape: n || protocol === "UDP" ? "dot" : "ring", text });
     }
     function publish() {
       dirty = false;
       status();
-      const snap = Object.assign(sim.info(), sim.snapshot());
+      const snap = Object.assign(sim.info(), sim.snapshot(), { active: inUse() });
       if (scope) {
         const ctx = node.context()[scope];
         const all = Object.assign({}, ctx.get(stateKey) || {});
@@ -119,6 +130,16 @@ module.exports = function(RED) {
     sim.on("bad", e => { if (out.errors) emit("bad frame", e); });
     sim.on("request", e => { if (out.requests) emit("request", e); });
     sim.on("error", e => node.error("MC PLC: " + e.message));
+    // the connection switched (button, msg, another node): refresh the ACTIVE / STANDBY status
+    const onPool = e => { if (e.connectionId === config.connection) later(); };
+    pool.on("target", onPool); pool.on("added", onPool); pool.on("removed", onPool);
+    // Switch the connection this node simulates. target: "simulator" | "plc" | "toggle" | "" (back to the configured one)
+    node.switchTarget = function(target, source) {
+      if (!config.connection) throw new Error("this MC PLC does not simulate a connection (set 'Simulates')");
+      const d = pool.setTarget(config.connection, target, source || "MC PLC " + node.plcName);
+      later();
+      return d;
+    };
 
     node.status({ fill: "yellow", shape: "ring", text: "starting" });
     sim.start().then(p => {
@@ -178,13 +199,19 @@ module.exports = function(RED) {
             else sim.setError(typeof msg.payload === "object" ? msg.payload : { code: msg.payload });
             break;
           case "disconnect": sim.disconnectClients(); break;
+          case "target": case "attach": case "detach": {
+            const t = cmd === "attach" ? "simulator" : cmd === "detach" ? "plc" : msg.payload;
+            const d = node.switchTarget(t === undefined || t === null ? "toggle" : t, "msg to MC PLC " + node.plcName);
+            reply(d);
+            break;
+          }
           case "run": case "stop": case "pause":
             sim.runState = cmd.toUpperCase(); sim.emit("state"); break;
           default: {
             let a = null;
             try { a = topic ? parseAddress(topic, sim.series) : null; } catch (e) { a = null; }
             if (a) { sim.set(topic, msg.payload, "msg"); break; }
-            throw new Error(`unknown command '${topic}'. Use set, get, state, load, clear, reset, offline, online, mute, delay, error, disconnect, run, stop or a device address as topic`);
+            throw new Error(`unknown command '${topic}'. Use set, get, state, load, clear, reset, offline, online, mute, delay, error, disconnect, run, stop, target, attach, detach or a device address as topic`);
           }
         }
         done();
@@ -203,6 +230,7 @@ module.exports = function(RED) {
         delete all[node.plcName];
         ctx.set(stateKey, all);
       }
+      pool.off("target", onPool); pool.off("added", onPool); pool.off("removed", onPool);
       registry.down(node.id);
       nodes.delete(node.id);
       sim.stop().then(() => finished(), () => finished());
@@ -216,6 +244,17 @@ module.exports = function(RED) {
       const n = nodes.get(req.params.id);
       if (!n) return res.status(404).json({ error: "not deployed" });
       res.json(Object.assign(n.sim.info(), n.sim.snapshot()));
+    });
+    // The button of the node in the editor: switches the connection it simulates (toggle by default).
+    RED.httpAdmin.post("/mcplc/:id/target", RED.auth.needsPermission("MC PLC.write"), function(req, res) {
+      const n = nodes.get(req.params.id);
+      if (!n) return res.status(404).json({ error: "not deployed" });
+      try {
+        const t = req.body && req.body.target !== undefined ? req.body.target : "toggle";
+        res.json(n.switchTarget(t, "editor button of MC PLC " + n.plcName));
+      } catch (e) {
+        res.status(409).json({ error: e.message });
+      }
     });
   }
 };

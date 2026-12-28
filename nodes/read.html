@@ -55,6 +55,7 @@ SOFTWARE.
       address: { value: "", validate: RED.validators.typedInput("addressType") },
       addressType: { value: "str" },
       outputFormat: { value: 0 },
+      output: { value: "payload", validate: function (v) { return !v || /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*|\[\d+\])*$/.test(v); } },
       errorHandling: { value: "throw" },
       outputs: { value: 1 }
     },
@@ -65,11 +66,17 @@ SOFTWARE.
     align: "left",
     icon: "read.png",
     label: function () {
-      return this.name || 'MC Read';
+      // modo atual da conexão: [SIM] lendo o simulador, [ADDR] redirecionada, nada no CLP real; 🔒 = troca travada
+      var c = this.connection && RED.nodes.node(this.connection);
+      var t = c && window.mcprotocolLive ? window.mcprotocolLive.tag(c) : "";
+      var tag = t ? t + " " : "";
+      return tag + (this.name || 'MC Read');
     },
     oneditprepare: function () {
       var sti = setupTypedInput.bind(this);
       sti('address', ['msg', 'flow', 'global', 'str', 'env'], 'str');//addr
+      if (!this.output) $("#node-input-output").val("payload");
+      $("#node-input-output").typedInput({ types: ["msg"] });
     }, 
     oneditsave: function () {
       var errH = $("#node-input-errorHandling").val();
@@ -108,6 +115,10 @@ SOFTWARE.
       </select>
     </div>
     <div class="form-row">
+      <label for="node-input-output"><i class="fa fa-sign-out"></i><span> Output</span></label>
+      <input style="width: 70%" type="text" id="node-input-output" placeholder="payload">
+    </div>
+    <div class="form-row">
       <label for="node-input-errorHandling"><i class="fa fa-exclamation"></i><span data-i18n="ab-df1-read.label.errors"> Errors</span></label>
       <select style="width: 70%" id="node-input-errorHandling">
         <option value="throw">Throw (default)</option>
@@ -131,22 +142,28 @@ SOFTWARE.
     <h3>Redirect (switch PLC without a deploy)</h3>
     <p>Send <code>msg.redirect</code> to point the whole connection (every node that uses it) somewhere else:</p>
     <ul>
-      <li><code>"simulator"</code>: the <code>MC PLC</code> node that simulates this connection</li>
+      <li><code>"simulator"</code>: the simulator of the connection (usually the <code>MC PLC</code> node that simulates it)</li>
       <li><code>"mcplc:NAME"</code>: an <code>MC PLC</code> node by name</li>
-      <li><code>"plc"</code>: the real PLC (Host/Port of the connection), even when <i>Simulate</i> is ticked</li>
+      <li><code>"plc"</code>: the real PLC (Host/Port of the connection)</li>
+      <li><code>"toggle"</code>: from the PLC to the simulator, or back</li>
       <li><code>"192.168.0.10:5001"</code> or <code>{host, port}</code>: any address</li>
-      <li><code>null</code> or <code>""</code>: back to what the connection is configured for</li>
+      <li><code>null</code> or <code>""</code>: back to the connection's <b>Start on</b> target</li>
     </ul>
     <p><code>msg.redirect</code> can ride along with normal reads and writes. If the target changed, that message only
        reconnects (no read/write, no output); if it is already the target, the message goes through as usual. So a
        periodic inject can always carry it. <code>msg.topic = "redirect"</code> with the target in <code>msg.payload</code>
-       only switches. The switch lasts until the next deploy or restart, and the status shows the target, e.g.
-       <code>Good → MC PLC CLP14</code>.</p>
+       only switches. The switch lasts until the next deploy or restart. A <b>locked</b> connection refuses it with an
+       error (status <code>switch refused (locked)</code>).</p>
+    <p>The status always starts with the mode: <code>PLC · Good · 192.168.0.10:5001</code>, or in blue
+       <code>SIM · Good · MC PLC CLP14</code>. 🔒 means the connection is locked. The output message carries
+       <code>msg.mcTarget = {target, host, port, simulator, locked}</code>, so a flow can tell simulated data apart.</p>
   </dl>
   <h3>Outputs</h3>
   <dl class="message-properties">
     <dt>payload <span class="property-type">array | object</span></dt>
-    <dd>the values read from the PLC.</dd>
+    <dd>the values read from the PLC. The <b>Output</b> field picks another property, e.g. <code>msg.Y</code>: then
+        the rest of the message (including <code>msg.payload</code>) passes through untouched, so several reads in a
+        row (<code>inject → Read Y0,32 → Read X0,64 → ...</code>) deliver all blocks of one cycle in a single message.</dd>
     <i>To view additional details of the PLC read result, use a debug node to inspect the data</i>
   </dl>
   <h3>Details</h3>

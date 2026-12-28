@@ -60,6 +60,27 @@ SOFTWARE.
     inputLabels: "Commands (set, get, offline, mute, error...)",
     outputLabels: "Events (write, connect, disconnect, reject) and replies",
     icon: "font-awesome/fa-microchip",
+    // Button: switches the connection this MC PLC simulates between the real PLC and this simulator (no deploy).
+    button: {
+      visible: function () { return !!this.connection; },
+      enabled: function () { return !this.changed && !!this.connection; },
+      onclick: function () {
+        var node = this;
+        var nome = node.name || "MC PLC";
+        $.ajax({
+          url: "mcplc/" + node.id + "/target", type: "POST", contentType: "application/json",
+          data: JSON.stringify({ target: "toggle" }),
+          success: function (d) {
+            RED.notify(nome + ": the connection now talks to " + (d.target === "simulator" ? "this SIMULATOR" : "the PLC " + d.host + ":" + d.port),
+              d.target === "simulator" ? "warning" : "success");
+          },
+          error: function (x) {
+            var msg = (x.responseJSON && x.responseJSON.error) || x.statusText;
+            RED.notify(nome + ": switch refused. " + msg, "error");
+          }
+        });
+      }
+    },
     label: function () {
       if (this.name) return this.name;
       var c = this.connection && RED.nodes.node(this.connection);
@@ -199,11 +220,16 @@ SOFTWARE.
 
   <h3>Getting started</h3>
   <ol>
-    <li>Set <b>Simulates</b> to the <code>MC Protocol Connection</code> your MC Read / MC Write nodes use.</li>
-    <li>Tick <b>Simulate</b> in that connection, or send <code>msg.redirect = "simulator"</code> to one of its nodes.</li>
-    <li>Deploy. The MC Read status shows <code>Good → MC PLC name</code>.</li>
+    <li>Set <b>Simulates</b> to the <code>MC Protocol Connection</code> your MC Read / MC Write nodes use, and deploy.</li>
+    <li>Click the button on the left of this node. The connection leaves the real PLC and talks to this simulator.
+        Click again to go back to the PLC. No deploy needed.</li>
+    <li>The MC Read / MC Write status shows the mode: <code>PLC · Good · 192.168.0.10:5001</code> or, in blue,
+        <code>SIM · Good · MC PLC name</code>.</li>
   </ol>
   <p>The port can stay on <i>auto</i>: the connection finds the simulator by itself.</p>
+  <p>This node's status starts with <b>ACTIVE</b> when the connection is talking to it and <b>STANDBY</b> when the
+     connection is on the PLC. If the connection is <b>locked</b> (see MC Protocol Connection), the button is refused
+     with a message.</p>
 
   <h3>Inputs</h3>
   <dl class="message-properties">
@@ -225,6 +251,8 @@ SOFTWARE.
     <tr><td><code>error</code></td><td><code>"C051"</code> or <code>{code, address, count}</code>; <code>false</code> clears</td><td>answers with this end code (for all requests, or only those touching <code>address</code>; <code>count</code> times)</td></tr>
     <tr><td><code>disconnect</code></td><td></td><td>closes the current client connections</td></tr>
     <tr><td><code>run</code> / <code>stop</code></td><td></td><td>sets the RUN state shown in the status</td></tr>
+    <tr><td><code>target</code></td><td><code>"simulator"</code>, <code>"plc"</code>, <code>"toggle"</code> (default) or <code>""</code> (back to the configured one)</td><td>switches the connection this node simulates; replies with the new target</td></tr>
+    <tr><td><code>attach</code> / <code>detach</code></td><td></td><td>same as <code>target</code> <code>"simulator"</code> / <code>"plc"</code></td></tr>
   </table>
 
   <h3>Outputs</h3>

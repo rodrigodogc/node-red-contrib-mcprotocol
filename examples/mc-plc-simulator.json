@@ -11,7 +11,7 @@
     "type": "comment",
     "z": "ex_tab",
     "name": "MC PLC: simulate an FX5U and read/write it with MC Read / MC Write",
-    "info": "1. Deploy. The MC PLC starts on a free port and the connection finds it (Simulate is ticked).\n2. Click the injects: read X0..X27, write D100, switch X22 from the PLC side.\n3. Use the redirect injects to switch the connection between the real PLC and the simulator without a deploy.",
+    "info": "1. Deploy. The connection starts on the simulator: the MC PLC listens on a free port and the connection finds it.\n2. Click the injects: read X0..X27, write D100, switch X22 from the PLC side.\n3. Click the button of the MC PLC node to switch the connection between the real PLC and the simulator, with no deploy. The redirect injects do the same with msg.redirect.\n4. The MC Read status shows the mode: PLC · ... or, in blue, SIM · ...",
     "x": 330,
     "y": 40,
     "wires": []
@@ -32,6 +32,11 @@
     "network": "",
     "octalInputOutput": true,
     "timeout": "1000",
+    "target": "simulator",
+    "simEndpoint": "mcplc",
+    "simHost": "",
+    "simPort": "",
+    "lock": false,
     "simulate": true
   },
   {

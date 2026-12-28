@@ -13,16 +13,16 @@ This is a fork of [node-red-contrib-mcprotocol](https://github.com/Steve-Mcl/nod
 
 - It fixes the reconnection bugs that left PLCs unread until Node-RED was restarted.
 - The octal X/Y option now works on FX5U.
-- You can switch a connection to another PLC while the flow runs.
 - It adds a PLC simulator.
+- Each connection has two targets, the PLC and a simulator. You switch between them while the flow runs, from the editor or with a message, and you can lock a connection so it never switches.
 
 ## Nodes
 
 | Node | What it does |
 |---|---|
-| **MC Read** | Reads devices (`X0,64`, `D100`, `DREAL200`...) and outputs JSON or an array. |
+| **MC Read** | Reads devices (`X0,64`, `D100`, `DREAL200`...) and outputs JSON or an array, in `msg.payload` or any property you pick in **Output** (e.g. `msg.Y`), so reads can be chained without change nodes. |
 | **MC Write** | Writes values to devices. |
-| **MC Protocol Connection** | One connection per PLC, shared by every MC Read and MC Write of that PLC. It now has a **Simulate** option. |
+| **MC Protocol Connection** | One connection per PLC, shared by every MC Read and MC Write of that PLC. It now has two targets, the PLC and a simulator, and an optional lock. |
 | **MC PLC** | A simulated PLC. It answers MC protocol like a real CPU and keeps its own device memory. |
 
 ## Install
@@ -92,23 +92,52 @@ The `console.error` that every node printed on each reconnect attempt is gone. T
 
 If you don't use FX5U, nothing changes for you: with **Octal Input/Output** off, X and Y stay hexadecimal, as on Q, L and R.
 
-### Switching PLCs while the flow runs: `msg.redirect`
+## PLC or simulator: switching a connection
 
-Send `msg.redirect` to any MC Read or MC Write to point its whole connection somewhere else, with no deploy:
+Each **MC Protocol Connection** has two targets:
+
+- **PLC**: the Host and Port of the connection.
+- **Simulator**: the MC PLC node that simulates this connection (found on its own, even on an auto port), or another host and port, such as GX Simulator or a simulator on another machine.
+
+**Start on** picks the target after a deploy or restart. While the flow runs you can switch, with no deploy:
+
+| How | What to do |
+|---|---|
+| Editor | Click the button of the **MC PLC** node, or **Switch** in the connection dialog. |
+| Message to the MC PLC | `msg.topic = "target"` with `"simulator"`, `"plc"` or `"toggle"`. `attach` and `detach` also work. |
+| Message to an MC Read / MC Write | `msg.redirect = "simulator"`, `"plc"` or `"toggle"`. |
+| Admin API | `POST /mcprotocol/connections/:id/target` with `{"target": "toggle"}`. `GET /mcprotocol/connections` lists every connection and its target. Node-RED admin auth applies. |
+
+A switch covers every node of the connection. The old socket closes before the new one opens, so the PLC never sees two connections (an FX5U accepts one per port). The switch lasts until the next deploy or restart, which go back to **Start on**.
+
+### Lock
+
+Tick **Lock** and the connection stays on **Start on**: every switch is refused, from a button, a message or the API.
+
+- *Start on Simulator, locked*: a test flow that can never reach the real PLC.
+- *Start on PLC, locked*: a production flow that nobody can take off the PLC by mistake.
+
+An `msg.redirect` sent to a locked connection is ignored. The read or write still happens on the locked target, the message gets `msg.redirectRefused`, and one warning goes to the log.
+
+### Seeing the mode
+
+- The MC Read / MC Write status always starts with the mode: `PLC · Good · 192.168.0.10:5001`, or in blue `SIM · Good · MC PLC CLP14`. A 🔒 means the connection is locked.
+- In the editor, the node labels follow the switch live: `[SIM]` while reading the simulator, `[ADDR]` while redirected, no tag on the PLC, 🔒 when locked.
+- The MC PLC status starts with **ACTIVE** when the connection talks to it and **STANDBY** when it is on the PLC.
+- Every MC Read / MC Write output carries `msg.mcTarget = {target, host, port, simulator, locked}`, so a flow can keep simulated data out of reports.
+
+### All `msg.redirect` targets
 
 | `msg.redirect` | Goes to |
 |---|---|
-| `"simulator"` | the MC PLC that simulates this connection |
+| `"simulator"` | the simulator of the connection |
+| `"plc"` | the PLC (Host and Port of the connection) |
+| `"toggle"` | from the PLC to the simulator, or back |
 | `"mcplc:NAME"` | an MC PLC, by name |
-| `"plc"` | the real PLC (Host and Port of the connection), even when **Simulate** is on |
 | `"192.168.0.10:5001"` or `{host, port}` | any address |
-| `null` or `""` | back to what the connection is configured for |
+| `null` or `""` | back to **Start on** |
 
-- The switch covers every node of that connection, so send it to one of them only.
-- It can ride along with a normal read. If the target changed, that message only reconnects and has no output. If the target is the same, the read goes through. A periodic inject can carry it every time without extra reconnects, and the redirect comes back by itself after a partial deploy.
-- To switch without reading, send `msg.topic = "redirect"` with the target in `msg.payload`.
-- The old connection closes before the new one opens, which frees the FX5U's single MC slot.
-- The switch lasts until the next deploy or restart. Meanwhile the status shows the target, for example `Good → MC PLC CLP14` or `Good → 127.0.0.1:5114`.
+`msg.redirect` can ride along with every read. If the target changed, that message only reconnects and has no output. If it is the same, the read goes through. To switch without reading, send `msg.topic = "redirect"` with the target in `msg.payload`.
 
 ## The MC PLC simulator
 
@@ -116,11 +145,11 @@ The **MC PLC** node is a PLC that you drive with messages. Your MC Read and MC W
 
 ### Point a connection at it
 
-1. Add an **MC PLC** node and set **Simulates** to the connection your nodes use.
-2. Tick **Simulate** in that connection (its label gets *"(simulated)"*), or send `msg.redirect = "simulator"` while the flow runs.
-3. Deploy. The MC PLC listens on a free port and the connection finds it, so there is no port to type.
+1. Add an **MC PLC** node, set **Simulates** to the connection your nodes use, and deploy. The MC PLC listens on a free port and the connection finds it, so there is no port to type.
+2. Click the button of the MC PLC node. The connection now talks to the simulator, and the MC Read status turns blue with `SIM · ...`.
+3. Click again to go back to the PLC.
 
-To go back to the real PLC, untick **Simulate** or send `msg.redirect = "plc"`.
+To start on the simulator after every deploy, set **Start on** to *Simulator* in the connection. See [PLC or simulator](#plc-or-simulator-switching-a-connection) for the other ways to switch and for the lock.
 
 An MC PLC that simulates a connection takes its series and X/Y numbering from it. Without a connection, you pick the series yourself: iQ-F (FX5U), Q, L, iQ-R, QnA or A.
 
@@ -210,7 +239,7 @@ npm test
   - frames built by hand from the manual;
   - every data type through the driver, in 1E, 3E and 4E, binary and ASCII, TCP and UDP, Q and iQ-R;
   - simulated faults;
-  - Simulate and redirect;
+  - targets, toggle, lock and redirect;
   - the MC PLC node itself.
 
 ## Limits
@@ -221,7 +250,7 @@ npm test
 
 ## Credits
 
-- **Rodrigo Silva** ([@rodrigodogc](https://github.com/rodrigodogc)) wrote this fork: the reconnection fixes, octal X/Y, the driver fixes listed above, `msg.redirect`, the MC PLC simulator and the tests.
+- **Rodrigo Silva** ([@rodrigodogc](https://github.com/rodrigodogc)) wrote this fork: the reconnection fixes, octal X/Y, the driver fixes listed above, PLC/simulator targets with the lock, `msg.redirect`, the MC PLC simulator and the tests.
 - **Steve-Mcl** wrote the original [node-red-contrib-mcprotocol](https://github.com/Steve-Mcl/node-red-contrib-mcprotocol) nodes. This fork starts from his version 1.2.0.
 - **Dana Moffit** wrote the [mcprotocol](https://github.com/plcpeople/mcprotocol) library the driver is built on.
 - Christoph Korn and the other contributors to the original repository.

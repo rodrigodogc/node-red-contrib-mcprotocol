@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.5.0
+
+### New
+
+- **PLC and simulator targets** in MC Protocol Connection. **Start on** picks PLC or Simulator. The simulator is the MC PLC that simulates the connection, or a host and port. This replaces the **Simulate** checkbox; flows with `simulate: true` start on the simulator as before.
+- Switch while running, with no deploy, from:
+  - the button of the MC PLC node;
+  - **Switch** in the connection dialog;
+  - `msg.topic = "target"` / `attach` / `detach` sent to the MC PLC;
+  - `msg.redirect = "toggle"`;
+  - the admin API (`GET /mcprotocol/connections`, `POST /mcprotocol/connections/:id/target`).
+- **Lock**: the connection never leaves **Start on**. A locked `msg.redirect` is ignored with one warning, and the read goes on.
+- The mode is always visible:
+  - MC Read / MC Write status starts with `PLC ·` or, in blue, `SIM ·`, plus 🔒 when locked;
+  - labels follow the switch live: `[SIM]` on the simulator, `[ADDR]` when redirected, no tag on the PLC, 🔒 when locked;
+  - the MC PLC status shows `ACTIVE` or `STANDBY`.
+- **Output** field in MC Read: the values go to `msg.payload` (default) or any `msg` property, e.g. `msg.Y`. Chain `Read Y0,32 → Read X0,64 → ...` and get every block of one cycle in one message, with no change nodes.
+- `msg.mcTarget` on every MC Read / MC Write output tells where the data came from.
+
+### Changed
+
+- One MC Protocol Connection is one pool, keyed by the connection id. The log warns when two connections talk to the same PLC and port.
+- `test/testar_simulador.js` now has 130 checks.
+
 ## 1.4.1
 
 - MC PLC: new **Context store** option for "Keep memory". With a file-based store (localfilesystem), the simulated memory also survives a Node-RED restart, like a real PLC.

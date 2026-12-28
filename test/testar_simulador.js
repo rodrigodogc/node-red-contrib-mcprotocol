@@ -1,5 +1,5 @@
 // Tests for the MC PLC simulator: protocol (frames built by hand from the manual), every data type through the
-// real driver, simulated faults, the connection pool integration (Simulate, msg.redirect) and the MC PLC node.
+// real driver, simulated faults, the connection pool integration (targets, lock, msg.redirect) and the MC PLC node.
 // Run: npm test   (exits with code 0 only when every check passes)
 "use strict";
 const path = require("path");
@@ -290,6 +290,81 @@ const asc = text => Buffer.from(text, "ascii");
         await Promise.all([real.stop(), sim2.stop(), other.stop()]);
     }
 
+    // ------------------------------------------------------------------ targets: PLC / simulator, lock, toggle
+    section("connection targets: start on, toggle, lock, simulator host");
+    {
+        const registry = require(path.join(ROOT, "simulator", "registry.js"));
+        const real = new MCPLCServer({ name: "REALT", series: "Q" }); const realPort = await real.start(); real.set("D1", 1);
+        const sim = new MCPLCServer({ name: "SIMT", series: "Q" }); const simPort = await sim.start(); sim.set("D1", 2);
+        registry.up({ id: "nt", name: "SIMT", connectionId: "ct", host: "127.0.0.1", port: simPort, protocol: "TCP" });
+        let pool = freshPool();
+        const eventos = []; pool.on("target", e => eventos.push(e));
+        const c = pool.get(realPort, "127.0.0.1", OPT({ connectionId: "ct", target: "plc" }));
+        let r = await readUntil(c, "D1", 4000);
+        check("start on PLC: reads the PLC", r.value === 1 && c.getDestination().target === "plc" && c.getDestination().simulated === false, [r, c.getDestination()]);
+        check("byConnection finds the connection by its id", pool.byConnection("ct") === c);
+        let d = pool.setTarget("ct", "toggle", "test");
+        r = await readUntil(c, "D1", 4000);
+        check("toggle: goes to the simulator of the connection", r.value === 2 && d.target === "simulator" && d.simulator === "SIMT", [r, d]);
+        await wait(200);
+        check("…closing the PLC socket first (the PLC never sees two connections)", real.clients.size === 0 && sim.clients.size === 1, [real.clients.size, sim.clients.size]);
+        check("a 'target' event names the connection, the new target and who switched", eventos.length === 1 && eventos[0].connectionId === "ct" && eventos[0].target === "simulator" && eventos[0].source === "test", eventos);
+        c.redirectTo("toggle");
+        r = await readUntil(c, "D1", 4000);
+        check("toggle again: back on the PLC", r.value === 1 && c.getDestination().target === "plc", r);
+        check("connections() lists it with its target", pool.connections().some(x => x.connectionId === "ct" && x.target === "plc"));
+        c.disconnect();
+        check("disconnect removes it from byConnection", pool.byConnection("ct") === null);
+
+        // locked on the simulator: nothing reaches the PLC, whatever is asked
+        pool = freshPool();
+        const lk = pool.get(realPort, "127.0.0.1", OPT({ connectionId: "ct", target: "simulator", lock: true }));
+        r = await readUntil(lk, "D1", 4000);
+        check("start on simulator, locked: reads the simulator", r.value === 2 && lk.getDestination().locked === true, r);
+        const refused = [];
+        for (const t of ["plc", "toggle", "real", "127.0.0.1:" + realPort, { host: "127.0.0.1", port: realPort }, "mcplc:SIMT"]) {
+            try { lk.redirectTo(t); refused.push(false); } catch (e) { refused.push(/locked/.test(e.message)); }
+        }
+        await wait(500);
+        check("locked: plc, toggle, real, host:port and mcplc are all refused", refused.every(Boolean), refused);
+        check("locked: the real PLC never got a connection", real.clients.size === 0, real.clients.size);
+        check("locked: going to the same target (or back to start) is fine", lk.redirectTo("simulator").changed === false && lk.redirectTo(null).changed === false);
+        let err = null; try { pool.setTarget("ct", "plc"); } catch (e) { err = e.message; }
+        check("locked: setTarget by connection id is refused too", /locked/.test(err || ""), err);
+        lk.disconnect();
+
+        // locked on the PLC: production that must never leave the PLC
+        pool = freshPool();
+        const lp = pool.get(realPort, "127.0.0.1", OPT({ connectionId: "ct", target: "plc", lock: true }));
+        r = await readUntil(lp, "D1", 4000);
+        err = null; try { lp.redirectTo("simulator"); } catch (e) { err = e.message; }
+        check("start on PLC, locked: simulator refused, keeps reading the PLC", /locked/.test(err || "") && r.value === 1 && (await read(lp, "D1")).value === 1, err);
+        lp.disconnect();
+
+        // simulator given as host and port (e.g. GX Simulator, another machine)
+        const ext = new MCPLCServer({ name: "EXT", series: "Q" }); const extPort = await ext.start(); ext.set("D1", 9);
+        pool = freshPool();
+        const ch = pool.get(realPort, "127.0.0.1", OPT({ connectionId: "ch", target: "plc", simHost: "127.0.0.1", simPort: extPort }));
+        await readUntil(ch, "D1", 4000);
+        d = ch.redirectTo("simulator");
+        r = await readUntil(ch, "D1", 4000);
+        check("simulator host/port: 'simulator' goes there", r.value === 9 && d.target === "simulator" && d.simulator === "127.0.0.1:" + extPort, [r, d]);
+        ch.disconnect();
+
+        // a connection with no simulator at all (direct pool use): 'simulator' is refused, start on simulator waits
+        pool = freshPool();
+        const nn = pool.get(realPort, "127.0.0.1", OPT({}));
+        err = null; try { nn.redirectTo("simulator"); } catch (e) { err = e.message; }
+        check("no simulator configured: 'simulator' is refused", /no simulator/.test(err || ""), err);
+        nn.disconnect();
+        const ns = freshPool().get(realPort, "127.0.0.1", OPT({ target: "simulator" }));
+        await wait(800);
+        check("start on simulator with no simulator: waits, never falls back to the PLC", ns.waiting === true && real.clients.size === 0, [ns.waiting, real.clients.size]);
+        ns.disconnect();
+        registry.down("nt");
+        await Promise.all([real.stop(), sim.stop(), ext.stop()]);
+    }
+
     // ------------------------------------------------------------------ the MC PLC node with a minimal RED
     section("MC PLC node");
     {
@@ -300,7 +375,7 @@ const asc = text => Buffer.from(text, "ascii");
         const types = {}, nodes = {};
         const RED = {
             settings: { logging: { console: { level: "error" } } },
-            util: { evaluateNodeProperty: (v, t, n, msg, cb) => { const r = t === "msg" ? msg[v] : v; if (cb) cb(null, r); else return r; } },
+            util: { evaluateNodeProperty: (v, t, n, msg, cb) => { const r = t === "msg" ? msg[v] : v; if (cb) cb(null, r); else return r; }, setMessageProperty(msg, prop, valor) { const p = String(prop).split("."); let o = msg; for (let i = 0; i < p.length - 1; i++) o = o[p[i]] = o[p[i]] || {}; o[p[p.length - 1]] = valor; return true; } },
             nodes: {
                 registerType: (n, fn) => { types[n] = fn; },
                 getNode: id => nodes[id],
@@ -309,7 +384,7 @@ const asc = text => Buffer.from(text, "ascii");
                     Object.setPrototypeOf(node, Object.assign(Object.create(EventEmitter.prototype), Object.getPrototypeOf(node)));
                     node.id = config.id; node.sent = []; node.statuses = []; node.errors = [];
                     node.send = m => node.sent.push(m); node.status = s => node.statuses.push(s);
-                    node.error = e => node.errors.push(String(e)); node.warn = () => { }; node.log = () => { }; node.debug = () => { }; node.trace = () => { };
+                    node.error = e => node.errors.push(String(e)); node.warns = []; node.warn = w => node.warns.push(String(w)); node.log = () => { }; node.debug = () => { }; node.trace = () => { };
                     node.context = () => Object.assign(store(ctx.node), { flow: store(ctx.flow), global: store(ctx.global) });
                     nodes[config.id] = node;
                 }
@@ -337,6 +412,21 @@ const asc = text => Buffer.from(text, "ascii");
         plc.sent.length = 0;
         for (let i = 0; i < 20 && plc.sim.get("D200") !== 321; i++) { wr.emit("input", { payload: 321 }); await wait(200); }
         check("MC Write lands in the MC PLC and the write event comes out", plc.sim.get("D200") === 321 && plc.sent.some(m => m.topic === "write" && m.payload.address === "D200" && m.payload.values[0] === 321), plc.sent.map(m => m.topic));
+        check("MC PLC status says ACTIVE while the connection talks to it", /^ACTIVE/.test(plc.statuses[plc.statuses.length - 1].text) || (await wait(1200), /^ACTIVE/.test(plc.statuses[plc.statuses.length - 1].text)), plc.statuses.slice(-1));
+        check("MC Read status is blue and starts with SIM", st && st.fill === "blue" && /^SIM · /.test(st.text), st);
+        rd.sent.length = 0; rd.emit("input", { payload: 1 }); await wait(300);
+        const mt = (rd.sent.find(x => x.mcTarget) || {}).mcTarget;
+        check("MC Read output carries msg.mcTarget", mt && mt.target === "simulator" && mt.simulator === "CLP14", mt);
+        plc.sent.length = 0;
+        await input(plc, { topic: "detach" });
+        check("detach: the connection goes to the PLC (reply carries the new target)", plc.sent[0] && plc.sent[0].payload.target === "plc", plc.sent[0]);
+        await wait(300);
+        check("…and the MC PLC status says STANDBY", /^STANDBY/.test(plc.statuses[plc.statuses.length - 1].text), plc.statuses.slice(-1));
+        check("…and the MC Read shows the switch", rd.statuses.slice(-3).some(x => /^PLC · /.test(x.text)), rd.statuses.slice(-3));
+        await input(plc, { topic: "target", payload: "toggle" });
+        got = null;
+        for (let i = 0; i < 30 && !got; i++) { rd.sent.length = 0; rd.emit("input", { payload: 1 }); await wait(200); const m = rd.sent.find(x => x.payload && !x.error); if (m) got = m.payload; }
+        check("target toggle: back on the MC PLC and reading it", got && got.X22 === true && rd.statuses[rd.statuses.length - 1].fill === "blue", got);
         await input(plc, { topic: "set", payload: { X23: true, "DREAL10": 2.5 } });
         check("topic set with an object", plc.sim.get("X23") === true && near(plc.sim.get("DREAL10"), 2.5));
         await input(plc, { topic: "Y5", payload: true });
@@ -385,6 +475,19 @@ const asc = text => Buffer.from(text, "ascii");
         const busy = make("MC PLC", { id: "b1", name: "BUSY", series: "Q", protocol: "TCP", port: String(k2.sim.port) });
         await wait(300);
         check("fixed port already in use: red status and a clear error", /in use/.test(busy.statuses[busy.statuses.length - 1].text) && busy.errors.length === 1, busy.statuses[busy.statuses.length - 1]);
+        // a locked test connection: MC PLC commands and msg.redirect cannot take it to the PLC
+        const lc = make("MC Protocol Connection", { id: "lc", host: "10.255.255.1", port: 5001, protocol: "TCP", frame: "3E", plcType: "Q", timeout: 1000, target: "simulator", lock: true });
+        const lplc = make("MC PLC", { id: "lp", name: "LOCKED", connection: "lc", port: "" });
+        const lrd = make("MC Read", { id: "lr", connection: "lc", address: "D0", addressType: "str", outputFormat: 0, errorHandling: "msg" });
+        await wait(600);
+        const le = await input(lplc, { topic: "detach" });
+        check("locked connection: detach on the MC PLC is refused with an error", !!le && /locked/.test(String(le)), String(le));
+        let lm = null;
+        for (let i = 0; i < 20 && !lm; i++) { lrd.sent.length = 0; lrd.emit("input", { payload: 1, redirect: "plc" }); await wait(200); lm = lrd.sent.find(m => m.payload !== undefined && !m.error); }
+        check("locked connection: msg.redirect 'plc' is refused, the read goes on in the simulator", lm && lm.mcTarget.target === "simulator" && /locked/.test(lm.redirectRefused || ""), lm);
+        check("…with one warning in the log, not one per message", lrd.warns.filter(w => /locked/.test(w)).length === 1, lrd.warns);
+        check("locked connection: the label in the status shows the lock", lrd.statuses.some(x => /^SIM 🔒 · /.test(x.text)), lrd.statuses.slice(-2));
+        await close(lrd); await close(lplc); await close(lc).catch(() => { });
         await close(k2); await close(busy); await close(conn).catch(() => { });
     }
 

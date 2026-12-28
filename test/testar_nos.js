@@ -25,7 +25,8 @@ function criarRED() {
             evaluateNodeProperty(valor, tipo, node, msg, cb) {
                 const v = tipo === "msg" ? msg[valor] : valor;
                 if (cb) cb(null, v); else return v;
-            }
+            },
+            setMessageProperty(msg, prop, valor) { const p = String(prop).split("."); let o = msg; for (let i = 0; i < p.length - 1; i++) o = o[p[i]] = o[p[i]] || {}; o[p[p.length - 1]] = valor; return true; }
         },
         nodes: {
             registerType(nome, fn) { tipos[nome] = fn; },
@@ -164,6 +165,23 @@ const leitura = (id, con, address, extra) => Object.assign({ id, name: "", topic
         confere("5 deploys seguidos: os nós novos sempre leem", leuTodos, null);
         confere("5 deploys seguidos: nenhuma conexão sobrando no CLP", e6.conexoes === 0, e6);
 
+        // ---- 6b. campo Output: leituras encadeadas num só msg, sem change
+        console.log("▶ output_encadeado (CLP6)");
+        R = criarRED();
+        con = instanciar(R, "MC Protocol Connection", conexao("c6b", 6, { octalInputOutput: true }));
+        const ry = instanciar(R, "MC Read", leitura("y6b", "c6b", "Y0,32", { outputFormat: 1, output: "Y" }));
+        const rx = instanciar(R, "MC Read", leitura("x6b", "c6b", "X0,64", { outputFormat: 1, output: "msg.X" }));
+        let ok6b = null;
+        for (let k = 0; k < 20 && !ok6b; k++) {
+            const r1 = await pedir(ry, { payload: "gatilho", topic: "CLP6" });
+            if (!r1.msg || !Array.isArray(r1.msg.Y)) { await espera(400); continue; }
+            const r2 = await pedir(rx, r1.msg);
+            if (r2.msg && Array.isArray(r2.msg.X)) ok6b = r2.msg;
+        }
+        confere("Output msg.Y / msg.X: os dois blocos chegam no mesmo msg", !!ok6b && ok6b.Y.length === 32 && ok6b.X.length === 64, ok6b && { Y: ok6b.Y && ok6b.Y.length, X: ok6b.X && ok6b.X.length });
+        confere("Output: msg.payload e msg.topic passam intactos", !!ok6b && ok6b.payload === "gatilho" && ok6b.topic === "CLP6", ok6b && { payload: ok6b.payload, topic: ok6b.topic });
+        await fechar(ry); await fechar(rx); await fechar(con);
+
         // ---- 7. comandos por mensagem: disconnect, connect e reinitialize
         console.log("▶ comandos_por_mensagem (CLP7)");
         R = criarRED();
@@ -219,9 +237,9 @@ const leitura = (id, con, address, extra) => Object.assign({ id, name: "", topic
         confere("msg.redirect igual ao destino atual, junto com a leitura: lê normalmente", r.msg && lig(r.msg) === "2", r);
         await espera(500);
         const st = r9.estados[r9.estados.length - 1];
-        confere("status do MC Read mostra o destino redirecionado", st && /→ 127\.0\.0\.1:/.test(st.text), st);
+        confere("status do MC Read mostra o destino redirecionado", st && /^ADDR · Good · 127\.0\.0\.1:/.test(st.text), st);
         const stw = w9.estados.filter(s => /connected/.test(s.text)).pop();
-        confere("o MC Write da mesma conexão também mostra o novo destino", stw && /→ 127\.0\.0\.1:/.test(stw.text), w9.estados.slice(-3));
+        confere("o MC Write da mesma conexão também mostra o novo destino", stw && /^ADDR · connected · 127\.0\.0\.1:/.test(stw.text), w9.estados.slice(-3));
         await pedir(w9, { payload: true });
         await espera(300);
         let e9 = await ctl("GET", "/estado");

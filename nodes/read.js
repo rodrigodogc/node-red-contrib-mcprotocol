@@ -35,6 +35,7 @@ module.exports = function(RED) {
     this.address = config.address || ""; //address
     this.addressType = config.addressType || "str";
     this.outputFormat = config.outputFormat || 0;
+    this.output = (config.output || "payload").replace(/^msg\./, "");   // where the values go (default msg.payload)
     this.errorHandling = config.errorHandling;
     this.outputs = config.errorHandling === "output2" ? 2 : 1;//1 output pins if throw or msg.error, 2 outputs if errors to go to seperate output pin
     this.logLevel = RED.settings.logging.console.level;
@@ -49,7 +50,7 @@ module.exports = function(RED) {
       var options = Object.assign({}, node.connectionConfig.options);
       options.logLevel = this.logLevel;
       options.connectionId = config.connection;            // o MC PLC que simula esta conexão é achado por este id
-      options.simulate = node.connectionConfig.simulate === true;
+      Object.assign(options, node.connectionConfig.targetOptions || { target: node.connectionConfig.simulate ? "simulator" : "plc" });
       node.connection = connection_pool.get(
         this.connectionConfig.port,
         this.connectionConfig.host,
@@ -61,12 +62,36 @@ module.exports = function(RED) {
 
       // ouvintes guardados para serem removidos quando o nó fechar (deploy)
       // Status com o destino quando a conexão foi redirecionada (msg.redirect), ex.: "Good → 127.0.0.1:5114"
-      var comDestino = function(t) {
+      // Modo da conexão sempre visível no status: "PLC · ..." (CLP real) ou "SIM · ..." em azul (simulador).
+      // Todo node.status deste nó passa por aqui; verde vira azul quando a conexão está no simulador.
+      var alvoAtual = function() {
         var d = node.connection.getDestination ? node.connection.getDestination() : null;
-        if (!d) return t;
-        if (d.simulator) return t + " → MC PLC " + d.simulator;
-        return d.redirected ? t + " → " + d.host + ":" + d.port : t;
+        if (!d) return null;
+        return { target: d.target, simulated: d.simulated, host: d.host, port: d.port, simulator: d.simulator, locked: d.locked };
       };
+      var comDestino = function(t) {
+        var d = alvoAtual();
+        if (!d) return t;
+        if (d.target === "simulator") return t + " · " + (/:/.test(d.simulator || "") ? d.simulator : "MC PLC " + d.simulator);
+        return t + " · " + d.host + ":" + d.port;
+      };
+      var statusOriginal = node.status.bind(node);
+      node.status = function(s) {
+        var d = alvoAtual();
+        if (!d || !s || typeof s !== "object" || !s.text) return statusOriginal(s);
+        var modo = (d.target === "plc" ? "PLC" : d.target === "address" ? "ADDR" : "SIM") + (d.locked ? " 🔒" : "");
+        return statusOriginal({
+          fill: d.simulated && s.fill === "green" ? "blue" : s.fill,
+          shape: s.shape,
+          text: modo + " · " + s.text
+        });
+      };
+      // troca de destino feita por outro nó, pelo editor ou pelo MC PLC: o status mostra na hora
+      var aoTrocar = function(e) {
+        if (e.connectionId !== config.connection) return;
+        node.status({ fill: "yellow", shape: "ring", text: "switching" + comDestino("") });
+      };
+      connection_pool.on("target", aoTrocar);
       node.mcListeners = [];
       var ouvir = function(ev, fn) {
         node.connection.on(ev, fn);
@@ -122,7 +147,7 @@ module.exports = function(RED) {
         node.msgMem.mcReadDetails.response = msg;
         node.msgMem.mcReadDetails.timeout = msg.timeout; //TODO
         node.msgMem.mcReadDetails.error = problem;
-        node.msgMem.payload = null;
+        RED.util.setMessageProperty(node.msgMem, node.output, null, true);
         if(problem){
           msg.problem = true;
         }
@@ -221,9 +246,9 @@ module.exports = function(RED) {
                 }
               }
             }
-            node.msgMem.payload = JSONData;
+            RED.util.setMessageProperty(node.msgMem, node.output, JSONData, true);
           } else {
-            node.msgMem.payload = data;
+            RED.util.setMessageProperty(node.msgMem, node.output, data, true);
           }
         }
         if(problem) {
@@ -237,12 +262,22 @@ module.exports = function(RED) {
       // Devolve false quando o destino já era esse (nada mudou); true quando reconectou ou deu erro.
       function aplicarRedirect(alvo, msg) {
         try {
-          var d = node.connection.redirectTo(alvo);
+          var d = node.connection.redirectTo(alvo, "msg.redirect");
           if (!d.changed) return false;
           var para = d.simulator ? "MC PLC " + d.simulator : d.host + ":" + d.port;
-          node.status({ fill: "yellow", shape: "ring", text: "redirect → " + para + (d.redirected ? "" : " (configured)") });
+          node.status({ fill: "yellow", shape: "ring", text: "switching → " + para });
           return true;
         } catch (e) {
+          if (/locked/.test(e.message)) {
+            // Conexão travada: a troca é recusada e a leitura/escrita segue no destino travado. O aviso vai para o
+            // log uma vez por destino pedido (um inject periódico não enche o log); msg.redirectRefused marca a mensagem.
+            var chave = JSON.stringify(alvo);
+            if (node.avisoTrava !== chave) node.warn(e.message + " (msg.redirect " + chave + " ignored)");
+            node.avisoTrava = chave;
+            msg.redirectRefused = e.message;
+            node.status({ fill: "red", shape: "ring", text: "switch refused (locked)" });
+            return false;
+          }
           node.status({ fill: "red", shape: "ring", text: "redirect error" });
           handleError(e, msg, node, node.errorHandling, true);
           return true;
@@ -268,6 +303,7 @@ module.exports = function(RED) {
         // reconecta (não lê/escreve nesta vez); se já era esse, segue normal. Assim dá para mandar o destino em toda
         // leitura periódica (ex.: inject com msg.redirect vindo do contexto) sem reconectar a cada vez.
         if (msg.redirect !== undefined && aplicarRedirect(msg.redirect, msg) !== false) return;
+        msg.mcTarget = alvoAtual();   // para onde esta leitura/escrita foi: {target: "plc"|"simulator"|"address", host, port, simulator, locked}
 
         if (node.busy) return; //TODO: Consider queueing inputs?
 
@@ -349,6 +385,7 @@ module.exports = function(RED) {
           node.connection.off(l[0], l[1]);
         });
         node.mcListeners = [];
+        connection_pool.off("target", aoTrocar);
         node.connection.disconnect();
         done();
       });

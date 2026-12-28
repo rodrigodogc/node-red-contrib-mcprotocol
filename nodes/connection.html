@@ -110,17 +110,78 @@ SOFTWARE.
       <input type="text" id="node-config-input-timeout" placeholder="1000 ms is recommended timeout">
     </div> 
 
+    <hr>
     <div class="form-row">
-      <label for="node-config-input-simulate"> </label>
-      <label for="node-config-input-simulate" style="width:70% !important">
-          <input type="checkbox" id="node-config-input-simulate" style="display:inline-block; width:22px; vertical-align:baseline;"><span>Simulate (talk to the MC PLC node that simulates this connection)</span>
+      <label for="node-config-input-target"><i class="fa fa-exchange"></i> Start on</label>
+      <select id="node-config-input-target">
+        <option value="plc">PLC (Host and Port above)</option>
+        <option value="simulator">Simulator</option>
+      </select>
+    </div>
+    <div class="form-row">
+      <label for="node-config-input-simEndpoint"><i class="fa fa-microchip"></i> Simulator</label>
+      <select id="node-config-input-simEndpoint">
+        <option value="mcplc">MC PLC node that simulates this connection</option>
+        <option value="host">Another host and port</option>
+      </select>
+    </div>
+    <div class="form-row mcconn-simhost">
+      <label for="node-config-input-simHost"><i class="icon-tag"></i> Simulator host</label>
+      <input type="text" id="node-config-input-simHost" placeholder="127.0.0.1">
+    </div>
+    <div class="form-row mcconn-simhost">
+      <label for="node-config-input-simPort"><i class="icon-tag"></i> Simulator port</label>
+      <input type="text" id="node-config-input-simPort" placeholder="same as Port">
+    </div>
+    <div class="form-row">
+      <label for="node-config-input-lock"> </label>
+      <label for="node-config-input-lock" style="width:70% !important">
+          <input type="checkbox" id="node-config-input-lock" style="display:inline-block; width:22px; vertical-align:baseline;"><span>Lock: never switch at runtime</span>
       </label>
+    </div>
+    <div class="form-row mcconn-now" style="display:none">
+      <label><i class="fa fa-circle"></i> Now</label>
+      <span id="mcconn-now-text" style="display:inline-block; width:calc(70% - 120px)"></span>
+      <button type="button" class="red-ui-button" id="mcconn-switch">Switch</button>
     </div>
   </div>
 </script>
 
 
 <script type="text/javascript">
+  // Live target of each deployed connection (runtime publishes "mcprotocol/target/<id>" on every switch).
+  // Labels use it: [SIM] while the connection reads the simulator, nothing while it reads the PLC.
+  window.mcprotocolLive = window.mcprotocolLive || (function () {
+    var vivo = {};
+    function redesenhar(id) {
+      RED.nodes.eachNode(function (n) { if (n.connection === id) n.dirty = true; });
+      var c = RED.nodes.node(id);
+      if (c) c.dirty = true;
+      RED.view.redraw(true);
+      if (RED.sidebar && RED.sidebar.config && RED.sidebar.config.refresh) RED.sidebar.config.refresh();
+    }
+    RED.comms.subscribe("mcprotocol/target/#", function (topic, msg) {
+      var id = topic.split("/").pop();
+      vivo[id] = msg;
+      redesenhar(id);
+    });
+    return {
+      // "plc" | "simulator" | "address" now (runtime); before the first message, the configured Start on
+      target: function (c) {
+        if (!c) return "plc";
+        var v = vivo[c.id];
+        if (v) return v.target;
+        return c.target === "simulator" || (c.target === undefined && c.simulate) ? "simulator" : "plc";
+      },
+      // label tag: "[SIM]", "[ADDR]" or "", with 🔒 when switching is locked
+      tag: function (c) {
+        var t = this.target(c);
+        var nome = t === "simulator" ? "SIM" : t === "address" ? "ADDR" : c && c.lock ? "PLC" : "";
+        return nome ? "[" + nome + (c && c.lock ? " 🔒" : "") + "]" : "";
+      }
+    };
+  })();
+
   RED.nodes.registerType('MC Protocol Connection', {
     category: 'config',
     color: '#3FADB5',
@@ -139,12 +200,43 @@ SOFTWARE.
       network : { value: undefined},
       octalInputOutput : { value: false},
       timeout : { value: 1000},
-      simulate : { value: false},
+      target : { value: "plc" },
+      simEndpoint : { value: "mcplc" },
+      simHost : { value: "" },
+      simPort : { value: "", validate: function (v) { return v === "" || v === undefined || (/^\d+$/.test(String(v)) && Number(v) >= 1 && Number(v) <= 65535); } },
+      lock : { value: false },
+      simulate : { value: false },   // flows from 1.4: true = start on the simulator
 
     },
     label: function () {
       var base = this.name || (this.host + ":" + this.port) || "MC Protocol Connection";
-      return this.simulate ? base + " (simulated)" : base;
+      var t = window.mcprotocolLive ? window.mcprotocolLive.tag(this) : "";
+      return base + (t ? " " + t : "");
+    },
+    oneditprepare: function () {
+      var node = this;
+      if (node.target === undefined) $("#node-config-input-target").val(node.simulate ? "simulator" : "plc");
+      function simHost() { $(".mcconn-simhost").toggle($("#node-config-input-simEndpoint").val() === "host"); }
+      $("#node-config-input-simEndpoint").on("change", simHost);
+      simHost();
+      // where the deployed connection points right now, with a button to switch it without a deploy
+      function now() {
+        $.getJSON("mcprotocol/connections/" + node.id).done(function (d) {
+          $(".mcconn-now").show();
+          var where = d.target === "simulator" ? "SIMULATOR (" + (d.simulator || "MC PLC") + ")" : d.target === "address" ? "address " + d.host + ":" + d.port : "PLC " + d.host + ":" + d.port;
+          $("#mcconn-now-text").text(where + (d.inUse ? "" : " (no MC Read / MC Write uses it yet)") + (d.locked ? ", locked" : ""));
+          $("#mcconn-switch").prop("disabled", !!d.locked || !d.inUse);
+        }).fail(function () { $(".mcconn-now").hide(); });
+      }
+      $("#mcconn-switch").on("click", function () {
+        $.ajax({ url: "mcprotocol/connections/" + node.id + "/target", type: "POST", contentType: "application/json", data: JSON.stringify({ target: "toggle" }) })
+          .done(function (d) { RED.notify((node.name || "MC connection") + ": now on the " + (d.target === "simulator" ? "SIMULATOR" : "PLC"), d.target === "simulator" ? "warning" : "success"); now(); })
+          .fail(function (x) { RED.notify("Switch refused: " + ((x.responseJSON && x.responseJSON.error) || x.statusText), "error"); });
+      });
+      now();
+    },
+    oneditsave: function () {
+      this.simulate = $("#node-config-input-target").val() === "simulator";
     }
   });
 </script>
@@ -163,10 +255,27 @@ SOFTWARE.
   <h3>Octal Input/Output</h3>
   <p>Turn on for FX5U / iQ-F PLCs: X and Y addresses are read in octal, as in GX Works3 (<code>X17</code> = bit 15,
      <code>X20</code> = bit 16). Digits 8 and 9 are rejected. Leave off for Q/L/R series, where X and Y are hexadecimal.</p>
-  <h3>Simulate</h3>
-  <p>When ticked, the nodes of this connection ignore Host and Port and talk to the <code>MC PLC</code> node whose
-     <b>Simulates</b> field points here. Untick it to go back to the real PLC. To switch at runtime without a deploy,
-     send <code>msg.redirect = "simulator"</code> or <code>"plc"</code> to any MC Read / MC Write of the connection.</p>
+  <h3>PLC and simulator</h3>
+  <p>A connection has two targets: the <b>PLC</b> (Host and Port) and a <b>Simulator</b>. The simulator is the
+     <code>MC PLC</code> node whose <b>Simulates</b> field points here (its port is found by itself), or another
+     host and port, such as GX Simulator or a simulator on another machine.</p>
+  <p><b>Start on</b> chooses the target after a deploy or restart. To switch while running, with no deploy:</p>
+  <ul>
+    <li>click the button of the <code>MC PLC</code> node, or <b>Switch</b> in this dialog;</li>
+    <li>send <code>msg.topic = "target"</code> (payload <code>"simulator"</code>, <code>"plc"</code> or <code>"toggle"</code>) to the MC PLC node;</li>
+    <li>send <code>msg.redirect = "simulator"</code> or <code>"plc"</code> to any MC Read / MC Write of the connection.</li>
+  </ul>
+  <p>A switch applies to every node of the connection. It closes the current socket before opening the new one, so
+     the PLC never sees two connections. It lasts until the next deploy or restart, which go back to <b>Start on</b>.</p>
+  <p><b>Lock</b> refuses every switch: the connection stays on <b>Start on</b> whatever a message or a button asks.
+     Use it in a test flow that must never reach the real PLC (Start on: Simulator, locked), or in production when
+     nobody should take the line off the PLC (Start on: PLC, locked).</p>
+  <p>The MC Read / MC Write status always shows the mode: <code>PLC · ...</code>, or <code>SIM · ...</code> in blue.
+     Their output carries <code>msg.mcTarget = {target, host, port, simulator, locked}</code>. The editor labels follow the
+     switch live: <code>[SIM]</code> while the connection reads the simulator, <code>[ADDR]</code> while redirected,
+     no tag on the PLC, and 🔒 when switching is locked.</p>
+  <p>Admin API (Node-RED admin auth applies): <code>GET /mcprotocol/connections</code> and
+     <code>POST /mcprotocol/connections/:id/target</code> with <code>{"target": "plc" | "simulator" | "toggle"}</code>.</p>
   <h3>Connection</h3>
   <p>The connection reconnects automatically every second after a drop. FX5U PLCs accept a single MC connection per port:
      use one connection node per PLC and port, shared by all MC Read / MC Write nodes of that PLC.</p>
